@@ -1,6 +1,10 @@
 # module	sha256	size	vermagic	module_layout	why_it_is_a_blob
-msm_drm.ko	437e09da6ce0b4735500dd9495ba8a2cefc97fddf9f205e4d723c20a1bd6a6aa	4612376	5.15.167	0x0222dd63	Xiaomi display layer: msm/mi_disp never published
-msm_video.ko	004cdd6d107b8c0173947bddbcebe40c500840d8105a90de10534bd287007eea	1195288	5.15.167	0x0222dd63	stock firmware module
-msm_kgsl.ko	75b6e9662d94e74ded0b4933c8038b9be05574cb634f76ac8e73b21469810a69	2788888	5.15.167	0x0222dd63	GPU: donor rebuild crashed surfaceflinger in libGLESv2_adreno
-lct_tp.ko	e8694a747f56f1d32023d306b8f554ed884876993c85e2dc5a07d7c1f064cac5	87232	5.15.167	0x0222dd63	LCT touchpad helper: no public source
-td4376_spi.ko	abdc2faef8466ea31f95328ebfb37b2504599f1be658eddf3579adb34b5a2731	564048	5.15.167	0x0222dd63	Omnivision TCM touch: no public source for this panel generation
+msm_drm.ko	437e09da6ce0b4735500dd9495ba8a2cefc97fddf9f205e4d723c20a1bd6a6aa	4612376	5.15.167	0x0222dd63	Xiaomi
+display	layer:	msm/mi_disp	never	published	
+msm_kgsl.ko	75b6e9662d94e74ded0b4933c8038b9be05574cb634f76ac8e73b21469810a69	2788888	5.15.167	0x0222dd63	GPU:
+donor	rebuild	crashed	surfaceflinger		
+lct_tp.ko	e8694a747f56f1d32023d306b8f554ed884876993c85e2dc5a07d7c1f064cac5	87232	5.15.167	0x0222dd63	LCT
+touchpad	helper:	no	public	source	
+td4376_spi.ko	abdc2faef8466ea31f95328ebfb37b2504599f1be658eddf3579adb34b5a2731	564048	5.15.167	0x0222dd63	Omnivision
+TCM	touch:	no	public	source	for
+this	panel	generation			
