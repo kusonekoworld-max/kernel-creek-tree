@@ -1,0 +1,1 @@
+/serverhive/ujang220280/creek-oss/src/kernel/drivers/thermal/thermal_core.h
