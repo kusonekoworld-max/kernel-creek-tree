@@ -34,3 +34,6 @@ src/wlan-src
 /build-*.log
 /dist-final.zip
 scripts/ak3
+
+# build dependency artifacts
+*.o.d
