@@ -218,7 +218,7 @@ static int sde_backlight_device_update_status(struct backlight_device *bd)
 		}
 #ifdef MI_DISPLAY_MODIFY
 		mi_disp_feature_event_notify_by_type(mi_get_disp_id(display->display_type),
-			MI_DISP_EVENT_BACKLIGHT, sizeof(brightness), brightness);
+			MI_DISP_EVENT_BACKLIGHT, sizeof(brightness), &brightness);
 
 		display->panel->bl_config.bl_level = bl_lvl;
 		SDE_ATRACE_INT("backlight_brightness", bl_lvl);

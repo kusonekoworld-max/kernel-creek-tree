@@ -103,3 +103,45 @@ make -C src/kernel O=out M=$PWD/src/wlan-vendor/qcacld-3.0 ... (see 267.sh)
 All device access this session was read-only (`/proc/modules`, `/proc/kallsyms`,
 `dmesg`, `/proc/device-tree` reads, `modinfo` on stock binaries). No flashing,
 no sysfs writes, no module loads, no reboots.
+
+## Phase 2 (2026-12-22): stock-only remainder
+
+Built from source on top of the phase-1 tree (33 modules total now build from
+source, up from 26). Every module carries vermagic
+`5.15.227-Moi-de-Croix`, `module_layout 0x0222dd63`, 0 CRC mismatches against
+`out/Module.symvers` unless noted.
+
+| Module | Source | Status | Notes |
+|---|---|---|---|
+| mi_memory (full) | erhu-w-oss + new kernel-tree UFS BSP patch | BUILD VERIFIED | 33 fns, 52 imports 0 mismatches; needs `get_ufs_data` + `ufs_stats` (patched into ufshcd.c/h, ufs-qcom.h) |
+| msm_kgsl (vendor variant) | qcacld vendor tree (graphics-kernel-vendor) | BUILD VERIFIED, RUNTIME UNTESTED | 481 imports 0 mismatches, 2260 fns vs stock 3400; donor crashed surfaceflinger, so this variant is gated and NOT loaded |
+| td4376_spi | ums9230 (td4160) touchscreen tree + QCOM glue port | BUILD VERIFIED, RUNTIME UNTESTED | 253 fns, 170 imports 0 mismatches; stock 377 fns; UNISOC glue (send_prox_rawdata stub, panel_event_notifier port, set_lcd_reset_gpio_keep_high no-ops) |
+| lct_tp | same ums9230 tree | BUILD VERIFIED, RUNTIME UNTESTED | 35 imports 0 mismatches; stock 24 fns |
+| msm_drm | recon layer (36 fns) + published sde/dsi trees | BUILD VERIFIED, PARTIAL | 4587 fns vs stock 6945 (3426 common, 49.3%); 633 imports 0 mismatches; 70 `mi_*` fns; the 36-fn recon layer + [BIN?]/[STUB] bodies mean behavioral equivalence is NOT proven |
+
+### msm_drm specifics
+- The 16-object published mi_disp Kbuild list was replaced with the 2 recon
+  objects (`mi_disp_layer.o` + `mi_disp_layer_head.o`); the recon layer is the
+  source of truth and 292.sh re-copies it over the tree on every build.
+- Signature fixes that made it link: `mi_dsi_panel_write_cmd_type(panel, u32)`
+  (doze path) vs `mi_dsi_panel_write_cmd_set(panel, struct dsi_panel_cmd_set *)`
+  (ESD path); `mi_dsi_panel_parse_sub_timing(void *mi_timing, void *utils)`;
+  `mi_dsi_panel_parse_cmd_sets_update(struct dsi_panel *, void *)`;
+  `mi_dsi_display_esd_irq_ctrl` returns int; `mi_dsi_display_ramdump_support(void)`;
+  `mi_sde_connector_state_get_mi_mode_info(connector_state, struct mi_mode_info *)`;
+  `mi_disp_feature_event_notify_by_type(disp_id, event_type, len, payload)`;
+  `mi_disp_feature_attach_display(display, disp_id, intf)`.
+- `esd_check_enabled` does not exist in the 5.15 `drm_panel_esd_config`
+  (Xiaomi BSP addition) — the layer records the enable decision without writing
+  it into the core struct. This is a [STUB], not a reconstruction.
+- `mi_dsi_display_get_cmdline_panel_info` duplicates dsi_display.c's real
+  implementation; the layer copy was removed (dsi_display.c owns it).
+- Panel-state/feature macros (PANEL_POWERON_COST, PANEL_STATE_DOZE_HIGH/LOW,
+  STATE_NONE, PANEL_STATE_OFF, PANEL_ESD, FEATURE_OFF, DISP_FEATURE_HBM,
+  DISP_FEATURE_FLAT_MODE) added to mi_dsi_panel.h; `feature_val` widened to
+  `u32 feature_val[4]` because the callers index it by DISP_FEATURE_*.
+
+### Prebuilts
+The 4 remaining blobs (msm_drm, msm_kgsl, td4376_spi, lct_tp) can now be
+pruned further: msm_drm builds (PARTIAL), msm_kgsl has a gated vendor variant,
+td4376_spi/lct_tp build. They stay as prebuilts until runtime-verified.

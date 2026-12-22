@@ -496,6 +496,14 @@ struct ufs_qcom_regs {
 	size_t len;
 };
 
+struct ufs_uic_stats {
+	u32 pa_err_cnt_total;
+	u32 pa_err_cnt[UFS_EC_PA_MAX];
+	u32 dl_err_cnt_total;
+	u32 dl_err_cnt[UFS_EC_DL_MAX];
+	u32 dme_err_cnt;
+};
+
 struct ufs_qcom_host {
 	/*
 	 * Set this capability if host controller supports the QUniPro mode
@@ -625,6 +633,7 @@ struct ufs_qcom_host {
 	bool irq_affinity_support;
 	bool bypass_pbl_rst_wa;
 	struct notifier_block ufs_qcom_panic_nb;
+	struct ufs_uic_stats ufs_stats;
 
 };
 

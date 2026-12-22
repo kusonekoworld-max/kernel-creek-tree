@@ -24,6 +24,7 @@
 #include "msm_drv.h"
 
 #ifdef MI_DISPLAY_MODIFY
+#include "../mi_disp/creek_drm_panel_xiaomi.h"
 #include "mi_dsi_panel.h"
 #include "mi_dsi_panel_count.h"
 #endif

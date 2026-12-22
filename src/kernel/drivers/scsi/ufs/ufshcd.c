@@ -26,6 +26,7 @@
 #include "ufs_bsg.h"
 #include "ufshcd-crypto.h"
 #include "ufshpb.h"
+#include "ufs-qcom.h" /* creek: Xiaomi ufs_stats */
 #include <asm/unaligned.h>
 
 #define CREATE_TRACE_POINTS
@@ -248,6 +249,38 @@ static void ufshcd_resume_clkscaling(struct ufs_hba *hba);
 static void ufshcd_suspend_clkscaling(struct ufs_hba *hba);
 static void __ufshcd_suspend_clkscaling(struct ufs_hba *hba);
 static int ufshcd_scale_clks(struct ufs_hba *hba, bool scale_up);
+
+static void ufshcd_update_uic_error_cnt(struct ufs_hba *hba, u32 id, u32 val)
+{
+	unsigned long err_bits;
+	int ec;
+	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+
+	if (id >= UFS_EVT_CNT)
+		return;
+
+	switch (id) {
+	case UFS_EVT_PA_ERR:
+		err_bits = val & UIC_PHY_ADAPTER_LAYER_ERROR_CODE_MASK;
+		for_each_set_bit(ec, &err_bits, UFS_EC_PA_MAX) {
+			host->ufs_stats.pa_err_cnt[ec]++;
+			host->ufs_stats.pa_err_cnt_total++;
+		}
+		break;
+	case UFS_EVT_DL_ERR:
+		err_bits = val & UIC_DATA_LINK_LAYER_ERROR_CODE_MASK;
+		for_each_set_bit(ec, &err_bits, UFS_EC_DL_MAX) {
+			host->ufs_stats.dl_err_cnt[ec]++;
+			host->ufs_stats.dl_err_cnt_total++;
+		}
+		break;
+	case UFS_EVT_DME_ERR:
+		host->ufs_stats.dme_err_cnt++;
+	default:
+		break;
+	}
+}
+
 static irqreturn_t ufshcd_intr(int irq, void *__hba);
 static int ufshcd_change_power_mode(struct ufs_hba *hba,
 			     struct ufs_pa_layer_attr *pwr_mode);
@@ -6371,6 +6404,7 @@ static irqreturn_t ufshcd_update_uic_error(struct ufs_hba *hba)
 	reg = ufshcd_readl(hba, REG_UIC_ERROR_CODE_PHY_ADAPTER_LAYER);
 	if ((reg & UIC_PHY_ADAPTER_LAYER_ERROR) &&
 	    (reg & UIC_PHY_ADAPTER_LAYER_ERROR_CODE_MASK)) {
+		ufshcd_update_uic_error_cnt(hba, UFS_EVT_PA_ERR, reg);
 		ufshcd_update_evt_hist(hba, UFS_EVT_PA_ERR, reg);
 		/*
 		 * To know whether this error is fatal or not, DB timeout
@@ -6401,6 +6435,7 @@ static irqreturn_t ufshcd_update_uic_error(struct ufs_hba *hba)
 	reg = ufshcd_readl(hba, REG_UIC_ERROR_CODE_DATA_LINK_LAYER);
 	if ((reg & UIC_DATA_LINK_LAYER_ERROR) &&
 	    (reg & UIC_DATA_LINK_LAYER_ERROR_CODE_MASK)) {
+		ufshcd_update_uic_error_cnt(hba, UFS_EVT_DL_ERR, reg);
 		ufshcd_update_evt_hist(hba, UFS_EVT_DL_ERR, reg);
 
 		if (reg & UIC_DATA_LINK_LAYER_ERROR_PA_INIT)
@@ -6436,6 +6471,7 @@ static irqreturn_t ufshcd_update_uic_error(struct ufs_hba *hba)
 	reg = ufshcd_readl(hba, REG_UIC_ERROR_CODE_DME);
 	if ((reg & UIC_DME_ERROR) &&
 	    (reg & UIC_DME_ERROR_CODE_MASK)) {
+		ufshcd_update_uic_error_cnt(hba, UFS_EVT_DME_ERR, reg);
 		ufshcd_update_evt_hist(hba, UFS_EVT_DME_ERR, reg);
 		hba->uic_error |= UFSHCD_UIC_DME_ERROR;
 		retval |= IRQ_HANDLED;
@@ -8448,7 +8484,15 @@ out:
 }
 EXPORT_SYMBOL_GPL(ufshcd_get_vreg);
 
-static int ufshcd_init_vreg(struct ufs_hba *hba)
+static static struct UFS_DATA ufs_data;
+
+struct UFS_DATA *get_ufs_data(void)
+{
+       return &ufs_data;
+}
+EXPORT_SYMBOL(get_ufs_data);
+
+int ufshcd_init_vreg(struct ufs_hba *hba)
 {
 	int ret = 0;
 	struct device *dev = hba->dev;

@@ -12,6 +12,8 @@
 #ifndef _UFSHCD_H
 #define _UFSHCD_H
 
+
+
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
@@ -49,6 +51,19 @@
 #include "ufs_quirks.h"
 #include "ufshci.h"
 
+/* creek: Xiaomi UFS BSP patch (from the erhu-w-oss drop) */
+
+struct UFS_ERR_STATE_DEBUG {
+       u64 err_occurred; /*if happend err*/
+       char err_reason[10][32]; /*err reason*/
+};
+
+struct UFS_DATA {
+       struct UFS_ERR_STATE_DEBUG ufs_err_state;
+};
+
+struct UFS_DATA *get_ufs_data(void);
+
 #define UFSHCD "ufshcd"
 #define UFSHCD_DRIVER_VERSION "0.2"
 
@@ -82,6 +97,36 @@ enum ufs_event_type {
 	UFS_EVT_ABORT,
 
 	UFS_EVT_CNT,
+};
+
+/* Host UIC error code PHY adapter layer */
+enum ufshcd_ec_pa {
+	UFS_EC_PA_LANE_0,
+	UFS_EC_PA_LANE_1,
+	UFS_EC_PA_LANE_2,
+	UFS_EC_PA_LANE_3,
+	UFS_EC_PA_LINE_RESET,
+	UFS_EC_PA_MAX,
+};
+
+/* Host UIC error code data link layer */
+enum ufshcd_ec_dl {
+	UFS_EC_DL_NAC_RECEIVED,
+	UFS_EC_DL_TCx_REPLAY_TIMER_EXPIRED,
+	UFS_EC_DL_AFCx_REQUEST_TIMER_EXPIRED,
+	UFS_EC_DL_FCx_PROTECT_TIMER_EXPIRED,
+	UFS_EC_DL_CRC_ERROR,
+	UFS_EC_DL_RX_BUFFER_OVERFLOW,
+	UFS_EC_DL_MAX_FRAME_LENGTH_EXCEEDED,
+	UFS_EC_DL_WRONG_SEQUENCE_NUMBER,
+	UFS_EC_DL_AFC_FRAME_SYNTAX_ERROR,
+	UFS_EC_DL_NAC_FRAME_SYNTAX_ERROR,
+	UFS_EC_DL_EOF_SYNTAX_ERROR,
+	UFS_EC_DL_FRAME_SYNTAX_ERROR,
+	UFS_EC_DL_BAD_CTRL_SYMBOL_TYPE,
+	UFS_EC_DL_PA_INIT_ERROR,
+	UFS_EC_DL_PA_ERROR_IND_RECEIVED,
+	UFS_EC_DL_MAX,
 };
 
 /**

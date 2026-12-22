@@ -1505,7 +1505,7 @@ int dsi_display_set_power(struct drm_connector *connector,
 	case SDE_MODE_DPMS_OFF:
 #ifdef MI_DISPLAY_MODIFY
 		mi_disp_feature_event_notify_by_type(mi_get_disp_id(display->display_type),
-			MI_DISP_EVENT_POWER, sizeof(power_mode), power_mode);
+			MI_DISP_EVENT_POWER, sizeof(power_mode), &power_mode);
 		fallthrough;
 #endif
 	default:
@@ -1524,7 +1524,7 @@ int dsi_display_set_power(struct drm_connector *connector,
 		display->panel->power_mode = power_mode;
 
 		mi_disp_feature_event_notify_by_type(mi_get_disp_id(display->display_type),
-			MI_DISP_EVENT_POWER, sizeof(power_mode), power_mode);
+			MI_DISP_EVENT_POWER, sizeof(power_mode), &power_mode);
 	}
 
 	mutex_unlock(&display->panel->mi_cfg.doze_lock);
