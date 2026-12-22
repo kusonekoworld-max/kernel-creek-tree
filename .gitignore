@@ -29,3 +29,8 @@ src/wlan-src
 /.vdx/
 /stock-ko/
 /relink.log
+
+# phase-2 build logs (large, reproducible)
+/build-*.log
+/dist-final.zip
+scripts/ak3
