@@ -15,7 +15,14 @@ KO_MODULE_NAME := lct_tp
 KO_MODULE_PATH := $(src)
 KO_MODULE_SRC  :=
 
-KO_MODULE_SRC += $(wildcard $(KO_MODULE_PATH)/*.c)
+KO_MODULE_SRC += $(KO_MODULE_PATH)/lct_tp_core.c \
+                 $(KO_MODULE_PATH)/lct_tp_gesture.c \
+                 $(KO_MODULE_PATH)/lct_tp_grip_area.c \
+                 $(KO_MODULE_PATH)/lct_tp_info.c \
+                 $(KO_MODULE_PATH)/lct_tp_proximity_data.c \
+                 $(KO_MODULE_PATH)/lct_tp_proximity_switch.c \
+                 $(KO_MODULE_PATH)/lct_tp_selftest.c \
+                 $(KO_MODULE_PATH)/lct_tp_work.c
 
 #
 # Build Options

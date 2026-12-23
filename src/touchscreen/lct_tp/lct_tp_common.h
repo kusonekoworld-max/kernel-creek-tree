@@ -78,4 +78,12 @@ extern void set_lct_tp_work_status(bool en);
 extern bool get_lct_tp_work_status(void);
 #endif
 
+#if LCT_TP_EARPHONE_MODE
+typedef int (*tp_earphone_cb_t)(bool enable_earphone);
+extern int init_lct_tp_earphone(tp_earphone_cb_t callback);
+extern void uninit_lct_tp_earphone(void);
+extern void set_lct_tp_earphone_status(bool en);
+extern bool get_lct_tp_earphone_status(void);
+#endif
+
 #endif // __LCT_TP_COMMON_H__

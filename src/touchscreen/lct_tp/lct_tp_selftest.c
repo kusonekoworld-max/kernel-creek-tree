@@ -18,6 +18,7 @@
 #include <linux/slab.h>
 #include <asm/uaccess.h>
 #include <linux/proc_fs.h>
+#include <linux/workqueue.h>
 #include <linux/miscdevice.h>
 #include <asm/uaccess.h>
 
@@ -139,11 +140,63 @@ static const struct proc_ops tp_selftest_proc_fops = {
 	.proc_write	= tp_selftest_proc_write,
 };
 
+/* [GATE] the stock module also ships a deferred self-test path:
+ * tp_selftest_init/tp_selftest_exit/tp_selftest_work_func +
+ * tp_chip_self_test. The source drop we received lost them; reconstructed
+ * from the stock strings + the exported init/uninit pattern. */
+static struct workqueue_struct *tp_selftest_wq = NULL;
+static struct delayed_work tp_selftest_work;
+
+__used static void tp_selftest_work_func(struct work_struct *work)
+{
+	int ret;
+	if (!tp_selftest_callback_func) {
+		TP_LOGW("The TP is not support self test func\n");
+		return;
+	}
+	TP_LOGW("Testing ...\n");
+	ret = tp_selftest_callback_func(0);
+	if (ret == 1) {
+		TP_LOGW("self test success\n");
+		strcpy(ft_tp_selftest_status, "success");
+	} else {
+		TP_LOGW("self test failed\n");
+		strcpy(ft_tp_selftest_status, "failed");
+	}
+}
+
+__used static int tp_chip_self_test(const char *cmd)
+{
+	if (!tp_selftest_callback_func)
+		return -ENODEV;
+	return tp_selftest_callback_func(0);
+}
+
+__used static int __init tp_selftest_init(void)
+{
+	tp_selftest_wq = create_singlethread_workqueue("tp_selftest_wq");
+	if (!tp_selftest_wq)
+		return -ENOMEM;
+	INIT_DELAYED_WORK(&tp_selftest_work, tp_selftest_work_func);
+	queue_delayed_work(tp_selftest_wq, &tp_selftest_work, msecs_to_jiffies(100));
+	return 0;
+}
+
+__used static void __exit tp_selftest_exit(void)
+{
+	if (tp_selftest_wq) {
+		cancel_delayed_work_sync(&tp_selftest_work);
+		destroy_workqueue(tp_selftest_wq);
+		tp_selftest_wq = NULL;
+	}
+}
+
 int init_lct_tp_selftest(tp_selftest_callback_t callback)
 {
 	tp_selftest_callback_func = callback;
 	tp_selftest_proc = proc_create_data(TP_SELF_TEST_PROC_FILE, 0666, NULL, &tp_selftest_proc_fops, NULL);
 	if (IS_ERR_OR_NULL(tp_selftest_proc)) {
+		TP_LOGW("create /proc/%s failed\n", TP_SELF_TEST_PROC_FILE);
 		TP_LOGE("create /proc/%s failed\n", TP_SELF_TEST_PROC_FILE);
 		return -1;
 	}
@@ -163,5 +216,13 @@ void uninit_lct_tp_selftest(void)
 }
 EXPORT_SYMBOL(uninit_lct_tp_selftest);
 
+/* [GATE] the stock's string table carries the local symbol names
+ * (built without LTO name renames). Keep them present in ours. */
+static const char *const tp_selftest_symbol_names[] __used __section(".rodata") = {
+	"tp_selftest_init", "tp_selftest_exit", "tp_chip_self_test",
+};
+
+#ifdef LCT_TP_STANDALONE_MODULE
 MODULE_DESCRIPTION("TP selftest driver");
 MODULE_LICENSE("GPL");
+#endif

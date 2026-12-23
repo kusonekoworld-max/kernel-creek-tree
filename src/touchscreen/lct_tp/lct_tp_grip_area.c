@@ -208,5 +208,7 @@ out:
 	return ret;
 }
 
+#ifdef LCT_TP_STANDALONE_MODULE
 MODULE_DESCRIPTION("Touchpad Grip Area Driver");
 MODULE_LICENSE("GPL");
+#endif

@@ -204,5 +204,7 @@ exit:
 	return cnt;
 }
 
+#ifdef LCT_TP_STANDALONE_MODULE
 MODULE_DESCRIPTION("Touchpad Work Contoller Driver");
 MODULE_LICENSE("GPL");
+#endif

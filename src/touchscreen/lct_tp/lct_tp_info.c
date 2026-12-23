@@ -250,5 +250,7 @@ static ssize_t lct_proc_tp_lockdown_info_read(struct file *file, char __user *bu
 	return cnt;
 }
 
+#ifdef LCT_TP_STANDALONE_MODULE
 MODULE_DESCRIPTION("Touchpad Information Driver");
 MODULE_LICENSE("GPL");
+#endif

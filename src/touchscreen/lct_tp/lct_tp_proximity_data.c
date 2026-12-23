@@ -16,6 +16,8 @@
 #include <linux/proc_fs.h>
 #include <linux/miscdevice.h>
 #include <asm/uaccess.h>
+#include "lct_tp_common.h"
+#include "lct_tp_core.h"
 
 #ifdef LCT_TP_PROXIMITY
 #ifdef LCT_ENABLE_QCOM    /* tp_proximity_data only use QCOM platform */
@@ -36,16 +38,11 @@
  * DATA STRUCTURES
  ****************************************************************************************
  */
-typedef struct lct_tp{
-	int tp_proximity_data;
-	struct proc_dir_entry *proc_entry_tp;
-}lct_tp_t;
-
 /*
  * GLOBAL VARIABLE DEFINITIONS
  ****************************************************************************************
  */
-static lct_tp_t *lct_tp_p = NULL;
+static lct_tp_data *lct_tp_p = NULL;
 bool tp_proximity_data_probe = false;
 EXPORT_SYMBOL(tp_proximity_data_probe);
 
@@ -67,7 +64,7 @@ static const struct proc_ops lct_proc_tp_proximity_data_fops = {
 int init_lct_tp_proximity_data(void)
 {
 	TP_LOGW("Initialization tp_proximity_data node!\n");
-	lct_tp_p = kzalloc(sizeof(lct_tp_t), GFP_KERNEL);
+	lct_tp_p = kzalloc(sizeof(lct_tp_data), GFP_KERNEL);
 	if (IS_ERR_OR_NULL(lct_tp_p)){
 		TP_LOGE("kzalloc() request memory failed!\n");
 		return -ENOMEM;
@@ -89,9 +86,9 @@ void uninit_lct_tp_proximity_data(void)
 	TP_LOGW("uninit /proc/%s ...\n", TP_PROXIMITY_DATA_NAME);
 	if (IS_ERR_OR_NULL(lct_tp_p))
 		return;
-	if (lct_tp_p->proc_entry_tp != NULL) {
+	if (lct_tp_p->proc_entry_proximity_data != NULL) {
 		remove_proc_entry(TP_PROXIMITY_DATA_NAME, NULL);
-		lct_tp_p->proc_entry_tp = NULL;
+		lct_tp_p->proc_entry_proximity_data = NULL;
 		TP_LOGW("remove /proc/%s\n", TP_PROXIMITY_DATA_NAME);
 	}
 	kfree(lct_tp_p);
@@ -118,8 +115,8 @@ EXPORT_SYMBOL(get_lct_tp_proximity_data_data);
 
 static int lct_creat_proc_tp_entry(void)
 {
-	lct_tp_p->proc_entry_tp = proc_create_data(TP_PROXIMITY_DATA_NAME, 0666, NULL, &lct_proc_tp_proximity_data_fops, NULL);
-	if (IS_ERR_OR_NULL(lct_tp_p->proc_entry_tp)) {
+	lct_tp_p->proc_entry_proximity_data = proc_create_data(TP_PROXIMITY_DATA_NAME, 0666, NULL, &lct_proc_tp_proximity_data_fops, NULL);
+	if (IS_ERR_OR_NULL(lct_tp_p->proc_entry_proximity_data)) {
 		TP_LOGE("add /proc/tp_proximity_data error \n");
 		return -1;
 	}
@@ -199,6 +196,3 @@ static loff_t lct_proc_tp_proximity_data_lseek(struct file *file, loff_t offset,
 
 #endif    /* LCT_ENABLE_QCOM */
 #endif   /* LCT_TP_PROXIMITY */
-
-MODULE_DESCRIPTION("Touchpad Work Contoller Driver");
-MODULE_LICENSE("GPL");
