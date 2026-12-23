@@ -114,6 +114,20 @@ void mi_dsi_panel_state_count(struct dsi_panel *panel, u32 state, u32 value)
 EXPORT_SYMBOL(mi_dsi_panel_state_count);
 
 /*
+ * [BIN] is_backlight_set_skip(panel, bl_lvl): dsi_panel.c:817 calls this on
+ * EVERY backlight set (each screen on/off and each brightness change). The
+ * layer never defined it — the .ko carried it as an undefined symbol, so the
+ * first backlight call jumped into the void (the bootloop). The stock uses it
+ * to skip redundant DCS writes: skip when the level is unchanged. */
+bool is_backlight_set_skip(struct dsi_panel *panel, u32 bl_lvl)
+{
+	if (!panel)
+		return false;
+	return panel->mi_cfg.last_bl_level == bl_lvl;
+}
+EXPORT_SYMBOL(is_backlight_set_skip);
+
+/*
  * [BIN] mi_dsi_panel_update_last_bl_level: writes the new backlight level into
  * mi_cfg.last_bl_level, which dsi_panel.c:814 tests (`if (panel->mi_cfg.last_bl_level == 0 && bl_lvl)`).
  */
