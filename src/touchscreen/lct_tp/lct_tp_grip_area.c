@@ -208,5 +208,5 @@ out:
 	return ret;
 }
 
-// MODULE_DESCRIPTION removed
-// MODULE_LICENSE removed (single module)
+MODULE_DESCRIPTION("Touchpad Grip Area Driver");
+MODULE_LICENSE("GPL");

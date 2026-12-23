@@ -199,6 +199,6 @@ exit:
 	return cnt;
 }
 
-// MODULE_DESCRIPTION removed
-// MODULE_LICENSE removed (single module)
+MODULE_DESCRIPTION("Touchpad Work Contoller Driver");
+MODULE_LICENSE("GPL");
 

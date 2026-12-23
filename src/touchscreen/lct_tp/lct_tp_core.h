@@ -42,6 +42,7 @@
 #define TP_LOG_INFO(fmt, ...) pr_info("[%s] %s (line %d): " fmt, TP_LOG_TAG, __func__, __LINE__, ##__VA_ARGS__)
 #endif
 #define TP_LOG_ERR(fmt, ...) pr_err("[%s] %s ERROR (line %d): " fmt, TP_LOG_TAG, __func__, __LINE__, ##__VA_ARGS__)
+#define TP_LOGW(fmt, ...) printk(KERN_WARNING "[%s] %s (line %d): " fmt, TP_LOG_TAG, __func__, __LINE__, ##__VA_ARGS__)
 
 struct tag_videolfb {
 #ifdef LCT_ENABLE_QCOM

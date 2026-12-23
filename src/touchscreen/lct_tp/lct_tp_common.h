@@ -17,7 +17,7 @@ typedef int (*tp_gesture_cb_t)(bool enable_tp);
 extern int init_lct_tp_gesture(tp_gesture_cb_t callback);
 extern void uninit_lct_tp_gesture(void);
 extern void set_lct_tp_gesture_status(bool en);
-//extern bool get_lct_tp_gesture_status(void);
+extern bool get_lct_tp_gesture_status(void);
 #endif
 
 #ifdef LCT_GRIP_AREA_EN
@@ -45,7 +45,8 @@ extern void uninit_lct_tp_lockdown_info(void);
 #ifndef MTK_PLATFORM   /* only QCOM platform use */
 extern int init_lct_tp_proximity_data(void);
 extern void uninit_lct_tp_proximity_data(void);
-extern void update_lct_tp_proximity_data(int value);
+extern void set_lct_tp_proximity_data(int value);
+extern bool get_lct_tp_proximity_data_data(void);
 #endif
 #endif
 
@@ -73,16 +74,8 @@ extern void uninit_lct_tp_selftest(void);
 typedef int (*tp_work_cb_t)(bool enable_tp);
 extern int init_lct_tp_work(tp_work_cb_t callback);
 extern void uninit_lct_tp_work(void);
-//extern void set_lct_tp_work_status(bool en);
+extern void set_lct_tp_work_status(bool en);
 extern bool get_lct_tp_work_status(void);
-#endif
-
-#if LCT_TP_EARPHONE_MODE
-typedef int (*tp_earphone_cb_t)(bool status);
-extern int init_lct_tp_earphone(tp_earphone_cb_t callback);
-extern void uninit_lct_tp_earphone(void);
-//extern void set_lct_tp_earphone_status(bool en);
-//extern bool get_lct_tp_earphone_status(void);
 #endif
 
 #endif // __LCT_TP_COMMON_H__

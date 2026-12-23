@@ -4,188 +4,200 @@
  * @Author      : wanghan
  * @E-mail      : <wanghan@longcheer.com>
  * @Create Time : 2018-09-30 17:34:43
- * @Description : Touchpad operation control module
+ * @Description : Enable/Disable touchpad.
  *
  ****************************************************************************************/
 
-#include "lct_tp_core.h"
+/*
+ * INCLUDE FILES
+ ****************************************************************************************
+ */
+#include <linux/module.h>
+#include <linux/device.h>
+#include <linux/string.h>
+#include <linux/slab.h>
+#include <asm/uaccess.h>
+#include <linux/proc_fs.h>
+#include <linux/miscdevice.h>
+#include <asm/uaccess.h>
 
-#ifdef LCT_TP_WORK_EN
-
+/*
+ * DEFINE CONFIGURATION
+ ****************************************************************************************
+ */
 #define TP_WORK_NAME          "tp_work"
-#define WORK_ENABLE           1
-#define WORK_DISABLE          0
+#define TP_WORK_LOG_ENABLE
+#define TP_WORK_TAG           "LCT_TP_WORK"
 
-void set_lct_tp_work_status(bool en)
-{
-    if (!is_tp_data_valid() || !(g_tp->work_pfun)) {
-        return;
-    }
+#ifdef TP_WORK_LOG_ENABLE
+#define TP_LOGW(log, ...) printk(KERN_WARNING "[%s] %s (line %d): " log, TP_WORK_TAG, __func__, __LINE__, ##__VA_ARGS__)
+#define TP_LOGE(log, ...) printk(KERN_ERR "[%s] %s ERROR (line %d): " log, TP_WORK_TAG, __func__, __LINE__, ##__VA_ARGS__)
+#else
+#define TP_LOGW(log, ...) {}
+#define TP_LOGE(log, ...) {}
+#endif
 
-    if (en == g_tp->tp_work_flag) {
-        TP_LOG_INFO("Work status unchanged\n");
-        return;
-    }
+/*
+ * DATA STRUCTURES
+ ****************************************************************************************
+ */
+typedef int (*tp_work_cb_t)(bool enable_tp);
 
-    if (g_tp->work_pfun(en)) {
-        TP_LOG_ERR("work_pfun set failed\n");
-        return;
-    }
+typedef struct lct_tp{
+	bool enable_tp_work_flag;
+	struct proc_dir_entry *proc_entry_tp;
+	tp_work_cb_t pfun;
+}lct_tp_t;
 
-    g_tp->tp_work_flag = en;
-    TP_LOG_INFO("Work status set to %d\n", en);
-}
-EXPORT_SYMBOL(set_lct_tp_work_status);
+/*
+ * GLOBAL VARIABLE DEFINITIONS
+ ****************************************************************************************
+ */
+static lct_tp_t *lct_tp_p = NULL;
 
-bool get_lct_tp_work_status(void)
-{
-    if (!is_tp_data_valid() || !(g_tp->work_pfun)) {
-        return false;
-    }
-    return g_tp->tp_work_flag;
-}
-EXPORT_SYMBOL(get_lct_tp_work_status);
-
-/* Proc文件系统操作 */
-static ssize_t lct_proc_tp_work_read(struct file *file, char __user *buf,
-                                    size_t size, loff_t *ppos)
-{
-    ssize_t cnt = 0;
-    char page [16];
-
-    if (*ppos)
-        return 0;
-
-    cnt = sprintf(page, "%s", (g_tp->tp_work_flag ? "1\n" : "0\n"));
-
-    cnt = simple_read_from_buffer(buf, size, ppos, page, cnt);
-    if (*ppos != cnt)
-        *ppos = cnt;
-    TP_LOG_INFO("Touchpad status : %s", page);
-
-    return cnt;
-}
-
-static ssize_t lct_proc_tp_work_write(struct file *file, const char __user *buf,
-                                     size_t size, loff_t *ppos)
-{
-    int ret = 0;
-    ssize_t cnt = 0;
-    char *page = NULL;
-    unsigned int input = 0;
-    bool en = false;
-    bool cur = false;
-
-    page = kzalloc(16, GFP_KERNEL);
-    if (IS_ERR_OR_NULL(page))
-        return -ENOMEM;
-    cnt = simple_write_to_buffer(page, 16, ppos, buf, size);
-    if (cnt <= 0) {
-        ret =  -EFAULT;
-        goto exit;
-    }
-
-    if (sscanf(page, "%u", &input) != 1) {
-        ret = -EINVAL;
-        goto exit;
-    }
-
-    /* 输入验证 */
-    if (input != WORK_ENABLE && input != WORK_DISABLE) {
-        TP_LOG_ERR("Invalid input value: %u (0/1)\n", input);
-       ret = -EINVAL;
-        goto exit;
-    }
-
-    en = !!input;
-    cur= get_lct_tp_work_status();
-
-    /* 状态无变化直接返回 */
-    if (en == cur) {
-        TP_LOG_INFO("Work status unchanged\n");
-        ret = cnt;
-        goto exit;
-    }
-
-    TP_LOG_INFO("%s touchpad...\n",
-               en ? "Enabling" : "Disabling");
-
-    ret = g_tp->work_pfun(en);
-    if (ret) {
-        TP_LOG_ERR("Operation failed: %d\n", ret);
-        goto exit;
-    }
-
-    g_tp->tp_work_flag = en;
-    TP_LOG_INFO("Touchpad %s successfully\n",
-               en ? "enabled" : "disabled");
-    ret = cnt;
-
-exit:
-    kfree(page);
-    return ret;
-}
-
+/*
+ * FUNCTION DEFINITIONS
+ ****************************************************************************************
+ */
+// --- proc ---
+static int lct_creat_proc_tp_entry(void);
+static ssize_t lct_proc_tp_work_read(struct file *file, char __user *buf, size_t size, loff_t *ppos);
+static ssize_t lct_proc_tp_work_write(struct file *file, const char __user *buf, size_t size, loff_t *ppos);
 static const struct proc_ops lct_proc_tp_work_fops = {
-    .proc_read  = lct_proc_tp_work_read,
-    .proc_write = lct_proc_tp_work_write,
+	.proc_read	= lct_proc_tp_work_read,
+	.proc_write	= lct_proc_tp_work_write,
 };
 
 int init_lct_tp_work(tp_work_cb_t callback)
 {
-    int ret = 0;
+	if (NULL == callback) {
+		TP_LOGE("callback is NULL!\n");
+		return -EINVAL;
+	}
 
-    TP_LOG_INFO("Initializing touchpad work module\n");
+	TP_LOGW("Initialization tp_work node!\n");
+	lct_tp_p = kzalloc(sizeof(lct_tp_t), GFP_KERNEL);
+	if (IS_ERR_OR_NULL(lct_tp_p)){
+		TP_LOGE("kzalloc() request memory failed!\n");
+		return -ENOMEM;
+	}
+	lct_tp_p->pfun = callback;
+	lct_tp_p->enable_tp_work_flag = true;
 
-    if (!callback) {
-        TP_LOG_ERR("Invalid null callback\n");
-        return -EINVAL;
-    }
+	if (lct_creat_proc_tp_entry() < 0) {
+		kfree(lct_tp_p);
+		return -1;
+	}
 
-    if (!is_tp_data_valid()) {
-        TP_LOG_ERR("Touchpad core not initialized\n");
-        return -ENODEV;
-    }
-
-    /* 创建proc节点 */
-    g_tp->proc_entry_work = proc_create(TP_WORK_NAME, 0644, NULL,
-                                       &lct_proc_tp_work_fops);
-    if (!g_tp->proc_entry_work) {
-        TP_LOG_ERR("Failed to create /proc/%s\n", TP_WORK_NAME);
-        ret = -ENOMEM;
-        goto init_fail;
-    }
-
-    /* 初始化配置 */
-    g_tp->work_pfun = callback;
-    g_tp->tp_work_flag = true;
-
-    TP_LOG_INFO("%s initialized\n", TP_WORK_NAME);
-    return 0;
-
-init_fail:
-    uninit_lct_tp_work();
-    return ret;
+	return 0;
 }
 EXPORT_SYMBOL(init_lct_tp_work);
 
 void uninit_lct_tp_work(void)
 {
-    TP_LOG_INFO("Uninitializing touchpad work module\n");
-
-    if (!is_tp_data_valid())
-        return;
-
-    /* 清理proc节点 */
-    if (g_tp->proc_entry_work) {
-        remove_proc_entry(TP_WORK_NAME, NULL);
-        g_tp->proc_entry_work = NULL;
-        TP_LOG_INFO("Removed /proc/%s\n", TP_WORK_NAME);
-    }
-
-    g_tp->tp_work_flag = true;
-    g_tp->work_pfun = NULL;
+	TP_LOGW("uninit /proc/%s ...\n", TP_WORK_NAME);
+	if (IS_ERR_OR_NULL(lct_tp_p))
+		return;
+	if (lct_tp_p->proc_entry_tp != NULL) {
+		remove_proc_entry(TP_WORK_NAME, NULL);
+		lct_tp_p->proc_entry_tp = NULL;
+		TP_LOGW("remove /proc/%s\n", TP_WORK_NAME);
+	}
+	kfree(lct_tp_p);
+	return;
 }
 EXPORT_SYMBOL(uninit_lct_tp_work);
 
-#endif    /* LCT_TP_WORK_EN */
+void set_lct_tp_work_status(bool en)
+{
+	lct_tp_p->enable_tp_work_flag = en;
+}
+EXPORT_SYMBOL(set_lct_tp_work_status);
+
+bool get_lct_tp_work_status(void)
+{
+	return lct_tp_p->enable_tp_work_flag;
+}
+EXPORT_SYMBOL(get_lct_tp_work_status);
+
+static int lct_creat_proc_tp_entry(void)
+{
+	lct_tp_p->proc_entry_tp = proc_create_data(TP_WORK_NAME, 0444, NULL, &lct_proc_tp_work_fops, NULL);
+	if (IS_ERR_OR_NULL(lct_tp_p->proc_entry_tp)) {
+		TP_LOGE("add /proc/tp_work error \n");
+		return -1;
+	}
+	TP_LOGW("/proc/tp_work is okay!\n");
+
+	return 0;
+}
+
+static ssize_t lct_proc_tp_work_read(struct file *file, char __user *buf, size_t size, loff_t *ppos)
+{
+	ssize_t cnt=0;
+	char *page = NULL;
+
+	if (*ppos)
+		return 0;
+
+	page = kzalloc(128, GFP_KERNEL);
+	if (IS_ERR_OR_NULL(page))
+		return -ENOMEM;
+
+	cnt = sprintf(page, "%s", (lct_tp_p->enable_tp_work_flag ? "1\n" : "0\n"));
+
+	cnt = simple_read_from_buffer(buf, size, ppos, page, cnt);
+	if (*ppos != cnt)
+		*ppos = cnt;
+	TP_LOGW("Touchpad status : %s", page);
+
+	kfree(page);
+	return cnt;
+}
+
+static ssize_t lct_proc_tp_work_write(struct file *file, const char __user *buf, size_t size, loff_t *ppos)
+{
+	int ret;
+	ssize_t cnt = 0;
+	char *page = NULL;
+	unsigned int input = 0;
+
+	page = kzalloc(128, GFP_KERNEL);
+	if (IS_ERR_OR_NULL(page))
+		return -ENOMEM;
+	cnt = simple_write_to_buffer(page, 128, ppos, buf, size);
+	if (cnt <= 0)
+		return -EINVAL;
+	if (sscanf(page, "%u", &input) != 1)
+		return -EINVAL;
+
+	if (input > 0) {
+		if (lct_tp_p->enable_tp_work_flag)
+			goto exit;
+		TP_LOGW("Enbale Touchpad ...\n");
+		ret = lct_tp_p->pfun(true);
+		if (ret) {
+			TP_LOGW("Enable Touchpad Failed! ret=%d\n", ret);
+			goto exit;
+		}
+		lct_tp_p->enable_tp_work_flag = true;
+	} else {
+		if (!lct_tp_p->enable_tp_work_flag)
+			goto exit;
+		TP_LOGW("Disable Touchpad ...\n");
+		ret = lct_tp_p->pfun(false);
+		if (ret) {
+			TP_LOGW("Disable Touchpad Failed! ret=%d\n", ret);
+			goto exit;
+		}
+		lct_tp_p->enable_tp_work_flag = false;
+	}
+	TP_LOGW("Set Touchpad successfully!\n");
+
+exit:
+	kfree(page);
+	return cnt;
+}
+
+MODULE_DESCRIPTION("Touchpad Work Contoller Driver");
+MODULE_LICENSE("GPL");
