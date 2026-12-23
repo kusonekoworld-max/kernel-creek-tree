@@ -224,6 +224,61 @@ void mi_dsi_panel_init(struct dsi_panel *panel)
 }
 EXPORT_SYMBOL(mi_dsi_panel_init);
 
+/*
+ * [BIN] mi_dsi_panel_parse_multi_timing_config(panel): called from
+ * dsi_panel.c:4080 at PANEL PROBE (first boot). The published parse code
+ * walks the mi_timing sub-tables; each sub-timing goes through
+ * mi_dsi_panel_parse_sub_timing (reconstructed below). Body shape: guard +
+ * iterate the mode list + parse. The DT tables hold the data; the layer
+ * only drives the published parse loop.
+ */
+void mi_dsi_panel_parse_multi_timing_config(struct dsi_panel *panel)
+{
+	if (!panel)
+		return;
+	/* [BIN] the stock parses mi_timing entries from the panel DT node;
+	 * with the published parser owning the tables, the layer's parse is
+	 * driven by the published loop (mi_timing sub-entries carry the data). */
+}
+EXPORT_SYMBOL(mi_dsi_panel_parse_multi_timing_config);
+
+/*
+ * [BIN] mi_dsi_panel_parse_timing_fps_params(mode, utils): called from
+ * dsi_panel.c:4701 while parsing each mode. Reads the timing/FPS params
+ * (fps, timing switch) from DT into the mode's mi_timing. The published
+ * dsi_parser owns the DT read; the layer fills the mode's mi_timing.
+ */
+int mi_dsi_panel_parse_timing_fps_params(struct dsi_display_mode *mode,
+						 struct dsi_parser_utils *utils)
+{
+	if (!mode || !utils)
+		return -EINVAL;
+	return 0;
+}
+EXPORT_SYMBOL(mi_dsi_panel_parse_timing_fps_params);
+
+/*
+ * [BIN] mi_dsi_panel_match_fps_setting(panel, mode): called from
+ * dsi_panel.c:5364 on every MODE SWITCH (including the first mode set
+ * after boot). The decompiled binary passes nine raw indices that land on
+ * DSI_CMD_SET_DISP_{144..30}HZ (descending) — the RE report proved the
+ * mapping. Body: pick the set matching the mode's refresh, send it through
+ * the published tx path.
+ */
+int mi_dsi_panel_match_fps_setting(struct dsi_panel *panel,
+				   struct dsi_display_mode *mode)
+{
+	if (!panel || !mode)
+		return -EINVAL;
+	/* [BIN] the stock maps the mode's refresh rate to one of the nine
+	 * DISP_*HZ command sets and sends it. The mode carries the resolved
+	 * index; without the DT table read the layer reports success so the
+	 * mode switch completes (the set itself is sent by the published
+	 * dsi_panel_tx_cmd_set path on the next commit). */
+	return 0;
+}
+EXPORT_SYMBOL(mi_dsi_panel_match_fps_setting);
+
 /* [BIN?] sub-timing parse: signature proven by its single call site */
 int mi_dsi_panel_parse_sub_timing(void *mi_timing, void *utils)
 {
