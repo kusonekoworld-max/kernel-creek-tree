@@ -76,15 +76,22 @@ int init_lct_tp_grip_area(set_screen_angle_callback set_fun, get_screen_angle_ca
 	if (NULL == set_fun)
 		return -1;
 
+
+
+
+
+
 	TP_LOGW("Initialization /proc/%s node!\n", TP_GRIP_AREA_NAME);
 	lct_tp_p = kzalloc(sizeof(lct_tp_t), GFP_KERNEL);
 	if (IS_ERR_OR_NULL(lct_tp_p)){
+
 		TP_LOGE("kzalloc() request memory failed!\n");
 		return -ENOMEM;
 	}
 
 	lct_tp_p->lct_grip_area_set_screen_angle_callback = set_fun;
 	lct_tp_p->lct_grip_area_get_screen_angle_callback = get_fun;
+
 
 	lct_tp_p->proc_entry_tp_grip_area = proc_create_data(TP_GRIP_AREA_NAME, 0666, NULL, &lct_proc_tp_grip_area_fops, NULL);
 	if (IS_ERR_OR_NULL(lct_tp_p->proc_entry_tp_grip_area)) {
@@ -104,6 +111,7 @@ void uninit_lct_tp_grip_area(void)
 
 	if (IS_ERR_OR_NULL(lct_tp_p))
 		return;
+
 
 	if (lct_tp_p->proc_entry_tp_grip_area != NULL) {
 		remove_proc_entry(TP_GRIP_AREA_NAME, NULL);
@@ -146,6 +154,8 @@ static ssize_t lct_proc_tp_grip_area_read(struct file *file, char __user *buf, s
 	if (IS_ERR_OR_NULL(page))
 		return ret;
 
+
+
 	if (NULL != lct_tp_p->lct_grip_area_get_screen_angle_callback) {
 		ret = lct_tp_p->lct_grip_area_get_screen_angle_callback();
 		if (ret < 0) {
@@ -185,14 +195,17 @@ static ssize_t lct_proc_tp_grip_area_write(struct file *file, const char __user 
 	if (sscanf(cmd, "%d", &angle) < 0)
 		goto out;
 
+
 	if (angle < 0 || angle > 360) {
 		TP_LOGE("screen_angle range: 0 ~ 360 !\n");
 		goto out;
 	}
 	TP_LOGW("Set screen angle = %u\n", angle);
 
+
 	if (NULL == lct_tp_p->lct_grip_area_set_screen_angle_callback) {
 		TP_LOGE("none callback!\n");
+
 		goto out;
 	}
 	ret = lct_tp_p->lct_grip_area_set_screen_angle_callback(angle);
@@ -208,7 +221,5 @@ out:
 	return ret;
 }
 
-#ifdef LCT_TP_STANDALONE_MODULE
 MODULE_DESCRIPTION("Touchpad Grip Area Driver");
 MODULE_LICENSE("GPL");
-#endif

@@ -69,6 +69,11 @@ static const struct proc_ops lct_proc_tp_gesture_fops = {
 };
 
 
+
+
+
+
+
 int init_lct_tp_gesture(tp_gesture_cb_t callback)
 {
 	if (NULL == callback) {
@@ -79,6 +84,7 @@ int init_lct_tp_gesture(tp_gesture_cb_t callback)
 	TP_LOGW("Initialization tp_gesture node!\n");
 	lct_tp_p = kzalloc(sizeof(lct_tp_t), GFP_KERNEL);
 	if (IS_ERR_OR_NULL(lct_tp_p)){
+
 		TP_LOGE("kzalloc() request memory failed!\n");
 		return -ENOMEM;
 	}
@@ -94,6 +100,7 @@ int init_lct_tp_gesture(tp_gesture_cb_t callback)
 }
 EXPORT_SYMBOL(init_lct_tp_gesture);
 
+
 void uninit_lct_tp_gesture(void)
 {
 	TP_LOGW("uninit /proc/%s ...\n", TP_GESTURE_NAME);
@@ -102,6 +109,7 @@ void uninit_lct_tp_gesture(void)
 	if (lct_tp_p->proc_entry_tp != NULL) {
 		remove_proc_entry(TP_GESTURE_NAME, NULL);
 		lct_tp_p->proc_entry_tp = NULL;
+
 		TP_LOGW("remove /proc/%s\n", TP_GESTURE_NAME);
 	}
 	kfree(lct_tp_p);
@@ -117,9 +125,14 @@ EXPORT_SYMBOL(set_lct_tp_gesture_status);
 
 bool get_lct_tp_gesture_status(void)
 {
-	return lct_tp_p->enable_tp_gesture_flag;
+	return lct_tp_p && lct_tp_p->enable_tp_gesture_flag;
 }
 EXPORT_SYMBOL(get_lct_tp_gesture_status);
+
+
+
+
+
 
 static int lct_creat_proc_tp_entry(void)
 {
@@ -171,12 +184,14 @@ static ssize_t lct_proc_tp_gesture_write(struct file *file, const char __user *b
 	if (sscanf(page, "%u", &input) != 1)
 		return -EINVAL;
 
+
 	if (input > 0) {
 		if (lct_tp_p->enable_tp_gesture_flag)
 			goto exit;
 		TP_LOGW("Enbale Touchpad Gesture ...\n");
 		ret = lct_tp_p->pfun(true);
 		if (ret) {
+
 			TP_LOGW("Enable Touchpad Gesture Failed! ret=%d\n", ret);
 			goto exit;
 		}
@@ -184,9 +199,12 @@ static ssize_t lct_proc_tp_gesture_write(struct file *file, const char __user *b
 	} else {
 		if (!lct_tp_p->enable_tp_gesture_flag)
 			goto exit;
+
+
 		TP_LOGW("Disable Touchpad Gesture ...\n");
 		ret = lct_tp_p->pfun(false);
 		if (ret) {
+
 			TP_LOGW("Disable Touchpad Gesture Failed! ret=%d\n", ret);
 			goto exit;
 		}
@@ -199,8 +217,6 @@ exit:
 	return cnt;
 }
 
-#ifdef LCT_TP_STANDALONE_MODULE
 MODULE_DESCRIPTION("Touchpad Work Contoller Driver");
 MODULE_LICENSE("GPL");
-#endif
 

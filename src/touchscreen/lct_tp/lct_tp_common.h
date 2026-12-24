@@ -8,7 +8,7 @@
 #define LCT_GESTURE_EN    1    /* tp_gesture: 1 enabled, 0 disabled */
 #define LCT_GRIP_AREA_EN    1    /* tp_grip_area: 1 enabled, 0 disabled */
 #define LCT_TP_PROXIMITY    1    /* tp_proximity: 1 enabled, 0 disabled */
-#define LCT_TP_EARPHONE_MODE    1    /* tp_earphone: 1 enabled, 0 disabled */
+#define LCT_TP_EARPHONE_MODE    0    /* tp_earphone: 1 enabled, 0 disabled */
 
 extern int lcm_compatibility_check(const char *expected_lcm);
 

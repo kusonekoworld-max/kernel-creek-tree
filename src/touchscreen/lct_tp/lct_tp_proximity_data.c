@@ -16,11 +16,11 @@
 #include <linux/proc_fs.h>
 #include <linux/miscdevice.h>
 #include <asm/uaccess.h>
-#include "lct_tp_common.h"
-#include "lct_tp_core.h"
 
-#ifdef LCT_TP_PROXIMITY
-#ifdef LCT_ENABLE_QCOM    /* tp_proximity_data only use QCOM platform */
+
+
+
+
 
 #define TP_PROXIMITY_DATA_NAME    "tp_proximity_data"
 #define PROXIMITY_DATA_LOG_ENABLE
@@ -38,13 +38,17 @@
  * DATA STRUCTURES
  ****************************************************************************************
  */
+typedef struct lct_tp{
+	int tp_proximity_data;
+	struct proc_dir_entry *proc_entry_proximity_data;
+}lct_tp_t;
+
 /*
  * GLOBAL VARIABLE DEFINITIONS
  ****************************************************************************************
  */
-static lct_tp_data *lct_tp_p = NULL;
+static lct_tp_t *lct_tp_p = NULL;
 bool tp_proximity_data_probe = false;
-EXPORT_SYMBOL(tp_proximity_data_probe);
 
 /*
  * FUNCTION DEFINITIONS
@@ -61,26 +65,39 @@ static const struct proc_ops lct_proc_tp_proximity_data_fops = {
 	.proc_lseek	= lct_proc_tp_proximity_data_lseek,
 };
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 int init_lct_tp_proximity_data(void)
 {
 	TP_LOGW("Initialization tp_proximity_data node!\n");
-	lct_tp_p = kzalloc(sizeof(lct_tp_data), GFP_KERNEL);
+	lct_tp_p = kzalloc(sizeof(lct_tp_t), GFP_KERNEL);
 	if (IS_ERR_OR_NULL(lct_tp_p)){
 		TP_LOGE("kzalloc() request memory failed!\n");
 		return -ENOMEM;
 	}
 	lct_tp_p->tp_proximity_data = 0;
-	tp_proximity_data_probe = true;
 
 	if (lct_creat_proc_tp_entry() < 0) {
 		kfree(lct_tp_p);
 		return -1;
 	}
 
+	tp_proximity_data_probe = true;
 	return 0;
 }
 EXPORT_SYMBOL(init_lct_tp_proximity_data);
-
 void uninit_lct_tp_proximity_data(void)
 {
 	TP_LOGW("uninit /proc/%s ...\n", TP_PROXIMITY_DATA_NAME);
@@ -92,6 +109,7 @@ void uninit_lct_tp_proximity_data(void)
 		TP_LOGW("remove /proc/%s\n", TP_PROXIMITY_DATA_NAME);
 	}
 	kfree(lct_tp_p);
+	tp_proximity_data_probe = false;
 	return;
 }
 EXPORT_SYMBOL(uninit_lct_tp_proximity_data);
@@ -103,6 +121,7 @@ void set_lct_tp_proximity_data(int value)
 		return;
 	}
 	lct_tp_p->tp_proximity_data = value;
+
 	TP_LOGW("set_lct_tp_proximity_data value=%d\n", value);
 }
 EXPORT_SYMBOL(set_lct_tp_proximity_data);
@@ -112,6 +131,7 @@ bool get_lct_tp_proximity_data_data(void)
 	return (lct_tp_p->tp_proximity_data != 0);
 }
 EXPORT_SYMBOL(get_lct_tp_proximity_data_data);
+
 
 static int lct_creat_proc_tp_entry(void)
 {
@@ -163,8 +183,30 @@ static ssize_t lct_proc_tp_proximity_data_write(struct file *file, const char __
 	if (sscanf(page, "%u", &input) != 1)
 		return -EINVAL;
 
-	TP_LOGW("set_lct_tp_proximity_data value=%d\n", input);
-	lct_tp_p->tp_proximity_data = input;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+	set_lct_tp_proximity_data(0);	/* as stock: a write always resets the state */
 	TP_LOGW("Set Touchpad proximity successfully!\n");
 
 exit:
@@ -194,5 +236,3 @@ static loff_t lct_proc_tp_proximity_data_lseek(struct file *file, loff_t offset,
     return new_pos;
 }
 
-#endif    /* LCT_ENABLE_QCOM */
-#endif   /* LCT_TP_PROXIMITY */

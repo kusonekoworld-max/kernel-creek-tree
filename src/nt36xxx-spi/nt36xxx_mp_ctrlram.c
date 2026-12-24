@@ -1,9 +1,8 @@
-// SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (C) 2010 - 2018 Novatek, Inc.
+ * Copyright (C) 2024 Novatek, Inc.
  *
- * $Revision: 47247 $
- * $Date: 2019-07-10 10:41:36 +0800 (Wed, 10 Jul 2019) $
+ * $Revision: 153729 $
+ * $Date: 2024-11-21 10:57:08 +0800 (週四, 21 十一月 2024) $
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -24,10 +23,8 @@
 #include "nt36xxx.h"
 #include "nt36xxx_mp_ctrlram.h"
 
-#if NVT_TOUCH_MP
 
 #define NORMAL_MODE 0x00
-#define TEST_MODE_1 0x21
 #define TEST_MODE_2 0x22
 #define MP_MODE_CC 0x41
 #define FREQ_HOP_DISABLE 0x66
@@ -35,9 +32,11 @@
 
 #define SHORT_TEST_CSV_FILE "/data/local/tmp/ShortTest.csv"
 #define OPEN_TEST_CSV_FILE "/data/local/tmp/OpenTest.csv"
-#define FW_RAWDATA_CSV_FILE "/data/local/tmp/FWMutualTest.csv"
+#define FW_RAWDATA_CSV_FILE "/data/local/tmp/FWRawdataTest.csv"
 #define FW_CC_CSV_FILE "/data/local/tmp/FWCCTest.csv"
 #define NOISE_TEST_CSV_FILE "/data/local/tmp/NoiseTest.csv"
+#define PEN_FW_RAW_TEST_CSV_FILE "/data/local/tmp/PenFWRawTest.csv"
+#define PEN_NOISE_TEST_CSV_FILE "/data/local/tmp/PenNoiseTest.csv"
 
 #define nvt_mp_seq_printf(m, fmt, args...) do {	\
 	seq_printf(m, fmt, ##args);	\
@@ -47,10 +46,22 @@
 
 static uint8_t *RecordResult_Short = NULL;
 static uint8_t *RecordResult_Open = NULL;
-static uint8_t *RecordResult_FWMutual = NULL;
+static uint8_t *RecordResult_FW_Rawdata = NULL;
 static uint8_t *RecordResult_FW_CC = NULL;
 static uint8_t *RecordResult_FW_DiffMax = NULL;
 static uint8_t *RecordResult_FW_DiffMin = NULL;
+static uint8_t *RecordResult_PenTipX_Raw = NULL;
+static uint8_t *RecordResult_PenTipY_Raw = NULL;
+static uint8_t *RecordResult_PenRingX_Raw = NULL;
+static uint8_t *RecordResult_PenRingY_Raw = NULL;
+static uint8_t *RecordResult_PenTipX_DiffMax = NULL;
+static uint8_t *RecordResult_PenTipX_DiffMin = NULL;
+static uint8_t *RecordResult_PenTipY_DiffMax = NULL;
+static uint8_t *RecordResult_PenTipY_DiffMin = NULL;
+static uint8_t *RecordResult_PenRingX_DiffMax = NULL;
+static uint8_t *RecordResult_PenRingX_DiffMin = NULL;
+static uint8_t *RecordResult_PenRingY_DiffMax = NULL;
+static uint8_t *RecordResult_PenRingY_DiffMin = NULL;
 
 static int32_t TestResult_Short = 0;
 static int32_t TestResult_Open = 0;
@@ -60,24 +71,51 @@ static int32_t TestResult_FW_CC = 0;
 static int32_t TestResult_Noise = 0;
 static int32_t TestResult_FW_DiffMax = 0;
 static int32_t TestResult_FW_DiffMin = 0;
+static int32_t TestResult_Pen_FW_Raw = 0;
+static int32_t TestResult_PenTipX_Raw = 0;
+static int32_t TestResult_PenTipY_Raw = 0;
+static int32_t TestResult_PenRingX_Raw = 0;
+static int32_t TestResult_PenRingY_Raw = 0;
+static int32_t TestResult_Pen_Noise = 0;
+static int32_t TestResult_PenTipX_DiffMax = 0;
+static int32_t TestResult_PenTipX_DiffMin = 0;
+static int32_t TestResult_PenTipY_DiffMax = 0;
+static int32_t TestResult_PenTipY_DiffMin = 0;
+static int32_t TestResult_PenRingX_DiffMax = 0;
+static int32_t TestResult_PenRingX_DiffMin = 0;
+static int32_t TestResult_PenRingY_DiffMax = 0;
+static int32_t TestResult_PenRingY_DiffMin = 0;
 
 static int32_t *RawData_Short = NULL;
 static int32_t *RawData_Open = NULL;
 static int32_t *RawData_Diff = NULL;
 static int32_t *RawData_Diff_Min = NULL;
 static int32_t *RawData_Diff_Max = NULL;
-static int32_t *RawData_FWMutual = NULL;
+static int32_t *RawData_FW_Rawdata = NULL;
 static int32_t *RawData_FW_CC = NULL;
+static int32_t *RawData_PenTipX_Raw = NULL;
+static int32_t *RawData_PenTipY_Raw = NULL;
+static int32_t *RawData_PenRingX_Raw = NULL;
+static int32_t *RawData_PenRingY_Raw = NULL;
+static int32_t *RawData_PenTipX_DiffMin = NULL;
+static int32_t *RawData_PenTipX_DiffMax = NULL;
+static int32_t *RawData_PenTipY_DiffMin = NULL;
+static int32_t *RawData_PenTipY_DiffMax = NULL;
+static int32_t *RawData_PenRingX_DiffMin = NULL;
+static int32_t *RawData_PenRingX_DiffMax = NULL;
+static int32_t *RawData_PenRingY_DiffMin = NULL;
+static int32_t *RawData_PenRingY_DiffMax = NULL;
 
 static struct proc_dir_entry *NVT_proc_selftest_entry = NULL;
 static int8_t nvt_mp_test_result_printed = 0;
 static uint8_t fw_ver = 0;
-unsigned char mpcriteria[PAGE_SIZE]; //novatek-mp-criteria-default
+static uint16_t nvt_pid = 0;
 
 extern void nvt_change_mode(uint8_t mode);
 extern uint8_t nvt_get_fw_pipe(void);
 extern void nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr);
 extern void nvt_get_mdata(int32_t *buf, uint8_t *m_x_num, uint8_t *m_y_num);
+extern void nvt_read_get_num_mdata(uint32_t xdata_addr, int32_t *buffer, uint32_t num);
 int32_t nvt_mp_parse_dt(struct device_node *root, const char *node_compatible);
 
 /*******************************************************
@@ -89,86 +127,237 @@ return:
 *******************************************************/
 static int nvt_mp_buffer_init(void)
 {
-	size_t RecordResult_BufSize = IC_X_CFG_SIZE * IC_Y_CFG_SIZE + IC_KEY_CFG_SIZE;
-	size_t RawData_BufSize = (IC_X_CFG_SIZE * IC_Y_CFG_SIZE + IC_KEY_CFG_SIZE) * sizeof(int32_t);
+	size_t RecordResult_BufSize = X_Y_DIMENSION_MAX + IC_KEY_CFG_SIZE;
+	size_t RawData_BufSize = (X_Y_DIMENSION_MAX + IC_KEY_CFG_SIZE) * sizeof(int32_t);
+	size_t Pen_RecordResult_BufSize = PEN_X_Y_DIMENSION_MAX;
+	size_t Pen_RawData_BufSize = PEN_X_Y_DIMENSION_MAX * sizeof(int32_t);
 
-	RecordResult_Short = kzalloc(RecordResult_BufSize, GFP_KERNEL);
+
+	RecordResult_Short = (uint8_t *)kzalloc(RecordResult_BufSize, GFP_KERNEL);
 	if (!RecordResult_Short) {
 		NVT_ERR("kzalloc for RecordResult_Short failed!\n");
 		return -ENOMEM;
 	}
 
-	RecordResult_Open = kzalloc(RecordResult_BufSize, GFP_KERNEL);
+	RecordResult_Open = (uint8_t *)kzalloc(RecordResult_BufSize, GFP_KERNEL);
 	if (!RecordResult_Open) {
 		NVT_ERR("kzalloc for RecordResult_Open failed!\n");
 		return -ENOMEM;
 	}
 
-	RecordResult_FWMutual = kzalloc(RecordResult_BufSize, GFP_KERNEL);
-	if (!RecordResult_FWMutual) {
-		NVT_ERR("kzalloc for RecordResult_FWMutual failed!\n");
+	RecordResult_FW_Rawdata = (uint8_t *)kzalloc(RecordResult_BufSize, GFP_KERNEL);
+	if (!RecordResult_FW_Rawdata) {
+		NVT_ERR("kzalloc for RecordResult_FW_Rawdata failed!\n");
 		return -ENOMEM;
 	}
 
-	RecordResult_FW_CC = kzalloc(RecordResult_BufSize, GFP_KERNEL);
+	RecordResult_FW_CC = (uint8_t *)kzalloc(RecordResult_BufSize, GFP_KERNEL);
 	if (!RecordResult_FW_CC) {
 		NVT_ERR("kzalloc for RecordResult_FW_CC failed!\n");
 		return -ENOMEM;
 	}
 
-	RecordResult_FW_DiffMax = kzalloc(RecordResult_BufSize, GFP_KERNEL);
+	RecordResult_FW_DiffMax = (uint8_t *)kzalloc(RecordResult_BufSize, GFP_KERNEL);
 	if (!RecordResult_FW_DiffMax) {
 		NVT_ERR("kzalloc for RecordResult_FW_DiffMax failed!\n");
 		return -ENOMEM;
 	}
 
-	RecordResult_FW_DiffMin = kzalloc(RecordResult_BufSize, GFP_KERNEL);
+	RecordResult_FW_DiffMin = (uint8_t *)kzalloc(RecordResult_BufSize, GFP_KERNEL);
 	if (!RecordResult_FW_DiffMin) {
 		NVT_ERR("kzalloc for RecordResult_FW_DiffMin failed!\n");
 		return -ENOMEM;
 	}
 
-	RawData_Short = kzalloc(RawData_BufSize, GFP_KERNEL);
+	if (ts->pen_support) {
+		RecordResult_PenTipX_Raw = (uint8_t *)kzalloc(Pen_RecordResult_BufSize, GFP_KERNEL);
+		if (!RecordResult_PenTipX_Raw) {
+			NVT_ERR("kzalloc for RecordResult_PenTipX_Raw failed!\n");
+			return -ENOMEM;
+		}
+
+		RecordResult_PenTipY_Raw = (uint8_t *)kzalloc(Pen_RecordResult_BufSize, GFP_KERNEL);
+		if (!RecordResult_PenTipY_Raw) {
+			NVT_ERR("kzalloc for RecordResult_PenTipY_Raw failed!\n");
+			return -ENOMEM;
+		}
+
+		RecordResult_PenRingX_Raw = (uint8_t *)kzalloc(Pen_RecordResult_BufSize, GFP_KERNEL);
+		if (!RecordResult_PenRingX_Raw) {
+			NVT_ERR("kzalloc for RecordResult_PenRingX_Raw failed!\n");
+			return -ENOMEM;
+		}
+
+		RecordResult_PenRingY_Raw = (uint8_t *)kzalloc(Pen_RecordResult_BufSize, GFP_KERNEL);
+		if (!RecordResult_PenRingY_Raw) {
+			NVT_ERR("kzalloc for RecordResult_PenRingY_Raw failed!\n");
+			return -ENOMEM;
+		}
+
+		RecordResult_PenTipX_DiffMax = (uint8_t *)kzalloc(Pen_RecordResult_BufSize, GFP_KERNEL);
+		if (!RecordResult_PenTipX_DiffMax) {
+			NVT_ERR("kzalloc for RecordResult_PenTipX_DiffMax failed!\n");
+			return -ENOMEM;
+		}
+
+		RecordResult_PenTipX_DiffMin = (uint8_t *)kzalloc(Pen_RecordResult_BufSize, GFP_KERNEL);
+		if (!RecordResult_PenTipX_DiffMin) {
+			NVT_ERR("kzalloc for RecordResult_PenTipX_DiffMin failed!\n");
+			return -ENOMEM;
+		}
+
+		RecordResult_PenTipY_DiffMax = (uint8_t *)kzalloc(Pen_RecordResult_BufSize, GFP_KERNEL);
+		if (!RecordResult_PenTipY_DiffMax) {
+			NVT_ERR("kzalloc for RecordResult_PenTipY_DiffMax failed!\n");
+			return -ENOMEM;
+		}
+
+		RecordResult_PenTipY_DiffMin = (uint8_t *)kzalloc(Pen_RecordResult_BufSize, GFP_KERNEL);
+		if (!RecordResult_PenTipY_DiffMin) {
+			NVT_ERR("kzalloc for RecordResult_PenTipY_DiffMin failed!\n");
+			return -ENOMEM;
+		}
+
+		RecordResult_PenRingX_DiffMax = (uint8_t *)kzalloc(Pen_RecordResult_BufSize, GFP_KERNEL);
+		if (!RecordResult_PenRingX_DiffMax) {
+			NVT_ERR("kzalloc for RecordResult_PenRingX_DiffMax failed!\n");
+			return -ENOMEM;
+		}
+
+		RecordResult_PenRingX_DiffMin = (uint8_t *)kzalloc(Pen_RecordResult_BufSize, GFP_KERNEL);
+		if (!RecordResult_PenRingX_DiffMin) {
+			NVT_ERR("kzalloc for RecordResult_PenRingX_DiffMin failed!\n");
+			return -ENOMEM;
+		}
+
+		RecordResult_PenRingY_DiffMax = (uint8_t *)kzalloc(Pen_RecordResult_BufSize, GFP_KERNEL);
+		if (!RecordResult_PenRingY_DiffMax) {
+			NVT_ERR("kzalloc for RecordResult_PenRingY_DiffMax failed!\n");
+			return -ENOMEM;
+		}
+
+		RecordResult_PenRingY_DiffMin = (uint8_t *)kzalloc(Pen_RecordResult_BufSize, GFP_KERNEL);
+		if (!RecordResult_PenRingY_DiffMin) {
+			NVT_ERR("kzalloc for RecordResult_PenRingY_DiffMin failed!\n");
+			return -ENOMEM;
+		}
+	} /* if (ts->pen_support) */
+
+	RawData_Short = (int32_t *)kzalloc(RawData_BufSize, GFP_KERNEL);
 	if (!RawData_Short) {
 		NVT_ERR("kzalloc for RawData_Short failed!\n");
 		return -ENOMEM;
 	}
 
-	RawData_Open = kzalloc(RawData_BufSize, GFP_KERNEL);
+	RawData_Open = (int32_t *)kzalloc(RawData_BufSize, GFP_KERNEL);
 	if (!RawData_Open) {
 		NVT_ERR("kzalloc for RawData_Open failed!\n");
 		return -ENOMEM;
 	}
 
-	RawData_Diff = kzalloc(RawData_BufSize, GFP_KERNEL);
+	RawData_Diff = (int32_t *)kzalloc(RawData_BufSize, GFP_KERNEL);
 	if (!RawData_Diff) {
 		NVT_ERR("kzalloc for RawData_Diff failed!\n");
 		return -ENOMEM;
 	}
 
-	RawData_Diff_Min = kzalloc(RawData_BufSize, GFP_KERNEL);
+	RawData_Diff_Min = (int32_t *)kzalloc(RawData_BufSize, GFP_KERNEL);
 	if (!RawData_Diff_Min) {
 		NVT_ERR("kzalloc for RawData_Diff_Min failed!\n");
 		return -ENOMEM;
 	}
 
-	RawData_Diff_Max = kzalloc(RawData_BufSize, GFP_KERNEL);
+	RawData_Diff_Max = (int32_t *)kzalloc(RawData_BufSize, GFP_KERNEL);
 	if (!RawData_Diff_Max) {
 		NVT_ERR("kzalloc for RawData_Diff_Max failed!\n");
 		return -ENOMEM;
 	}
 
-	RawData_FWMutual = kzalloc(RawData_BufSize, GFP_KERNEL);
-	if (!RawData_FWMutual) {
-		NVT_ERR("kzalloc for RawData_FWMutual failed!\n");
+	RawData_FW_Rawdata = (int32_t *)kzalloc(RawData_BufSize, GFP_KERNEL);
+	if (!RawData_FW_Rawdata) {
+		NVT_ERR("kzalloc for RawData_FW_Rawdata failed!\n");
 		return -ENOMEM;
 	}
 
-	RawData_FW_CC = kzalloc(RawData_BufSize, GFP_KERNEL);
+	RawData_FW_CC = (int32_t *)kzalloc(RawData_BufSize, GFP_KERNEL);
 	if (!RawData_FW_CC) {
 		NVT_ERR("kzalloc for RawData_FW_CC failed!\n");
 		return -ENOMEM;
 	}
+
+	if (ts->pen_support) {
+		RawData_PenTipX_Raw = (int32_t *)kzalloc(Pen_RawData_BufSize, GFP_KERNEL);
+		if (!RawData_PenTipX_Raw) {
+			NVT_ERR("kzalloc for RawData_PenTipX_Raw failed!\n");
+			return -ENOMEM;
+		}
+
+		RawData_PenTipY_Raw = (int32_t *)kzalloc(Pen_RawData_BufSize, GFP_KERNEL);
+		if (!RawData_PenTipY_Raw) {
+			NVT_ERR("kzalloc for RawData_PenTipY_Raw failed!\n");
+			return -ENOMEM;
+		}
+
+		RawData_PenRingX_Raw = (int32_t *)kzalloc(Pen_RawData_BufSize, GFP_KERNEL);
+		if (!RawData_PenRingX_Raw) {
+			NVT_ERR("kzalloc for RawData_PenRingX_Raw failed!\n");
+			return -ENOMEM;
+		}
+
+		RawData_PenRingY_Raw = (int32_t *)kzalloc(Pen_RawData_BufSize, GFP_KERNEL);
+		if (!RawData_PenRingY_Raw) {
+			NVT_ERR("kzalloc for RawData_PenRingY_Raw failed!\n");
+			return -ENOMEM;
+		}
+
+		RawData_PenTipX_DiffMax = (int32_t *)kzalloc(Pen_RawData_BufSize, GFP_KERNEL);
+		if (!RawData_PenTipX_DiffMax) {
+			NVT_ERR("kzalloc for RawData_PenTipX_DiffMax failed!\n");
+			return -ENOMEM;
+		}
+
+		RawData_PenTipX_DiffMin = (int32_t *)kzalloc(Pen_RawData_BufSize, GFP_KERNEL);
+		if (!RawData_PenTipX_DiffMin) {
+			NVT_ERR("kzalloc for RawData_PenTipX_DiffMin failed!\n");
+			return -ENOMEM;
+		}
+
+		RawData_PenTipY_DiffMax = (int32_t *)kzalloc(Pen_RawData_BufSize, GFP_KERNEL);
+		if (!RawData_PenTipY_DiffMax) {
+			NVT_ERR("kzalloc for RawData_PenTipY_DiffMax failed!\n");
+			return -ENOMEM;
+		}
+
+		RawData_PenTipY_DiffMin = (int32_t *)kzalloc(Pen_RawData_BufSize, GFP_KERNEL);
+		if (!RawData_PenTipY_DiffMin) {
+			NVT_ERR("kzalloc for RawData_PenTipY_DiffMin failed!\n");
+			return -ENOMEM;
+		}
+
+		RawData_PenRingX_DiffMax = (int32_t *)kzalloc(Pen_RawData_BufSize, GFP_KERNEL);
+		if (!RawData_PenRingX_DiffMax) {
+			NVT_ERR("kzalloc for RawData_PenRingX_DiffMax failed!\n");
+			return -ENOMEM;
+		}
+
+		RawData_PenRingX_DiffMin = (int32_t *)kzalloc(Pen_RawData_BufSize, GFP_KERNEL);
+		if (!RawData_PenRingX_DiffMin) {
+			NVT_ERR("kzalloc for RawData_PenRingX_DiffMin failed!\n");
+			return -ENOMEM;
+		}
+
+		RawData_PenRingY_DiffMax = (int32_t *)kzalloc(Pen_RawData_BufSize, GFP_KERNEL);
+		if (!RawData_PenRingY_DiffMax) {
+			NVT_ERR("kzalloc for RawData_PenRingY_DiffMax failed!\n");
+			return -ENOMEM;
+		}
+
+		RawData_PenRingY_DiffMin = (int32_t *)kzalloc(Pen_RawData_BufSize, GFP_KERNEL);
+		if (!RawData_PenRingY_DiffMin) {
+			NVT_ERR("kzalloc for RawData_PenRingY_DiffMin failed!\n");
+			return -ENOMEM;
+		}
+	} /* if (ts->pen_support) */
 
 	return 0;
 }
@@ -192,9 +381,9 @@ static void nvt_mp_buffer_deinit(void)
 		RecordResult_Open = NULL;
 	}
 
-	if (RecordResult_FWMutual) {
-		kfree(RecordResult_FWMutual);
-		RecordResult_FWMutual = NULL;
+	if (RecordResult_FW_Rawdata) {
+		kfree(RecordResult_FW_Rawdata);
+		RecordResult_FW_Rawdata = NULL;
 	}
 
 	if (RecordResult_FW_CC) {
@@ -211,6 +400,68 @@ static void nvt_mp_buffer_deinit(void)
 		kfree(RecordResult_FW_DiffMin);
 		RecordResult_FW_DiffMin = NULL;
 	}
+
+	if (ts->pen_support) {
+		if (RecordResult_PenTipX_Raw) {
+			kfree(RecordResult_PenTipX_Raw);
+			RecordResult_PenTipX_Raw = NULL;
+		}
+
+		if (RecordResult_PenTipY_Raw) {
+			kfree(RecordResult_PenTipY_Raw);
+			RecordResult_PenTipY_Raw = NULL;
+		}
+
+		if (RecordResult_PenRingX_Raw) {
+			kfree(RecordResult_PenRingX_Raw);
+			RecordResult_PenRingX_Raw = NULL;
+		}
+
+		if (RecordResult_PenRingY_Raw) {
+			kfree(RecordResult_PenRingY_Raw);
+			RecordResult_PenRingY_Raw = NULL;
+		}
+
+		if (RecordResult_PenTipX_DiffMax) {
+			kfree(RecordResult_PenTipX_DiffMax);
+			RecordResult_PenTipX_DiffMax = NULL;
+		}
+
+		if (RecordResult_PenTipX_DiffMin) {
+			kfree(RecordResult_PenTipX_DiffMin);
+			RecordResult_PenTipX_DiffMin = NULL;
+		}
+
+		if (RecordResult_PenTipY_DiffMax) {
+			kfree(RecordResult_PenTipY_DiffMax);
+			RecordResult_PenTipY_DiffMax = NULL;
+		}
+
+		if (RecordResult_PenTipY_DiffMin) {
+			kfree(RecordResult_PenTipY_DiffMin);
+			RecordResult_PenTipY_DiffMin = NULL;
+		}
+
+		if (RecordResult_PenRingX_DiffMax) {
+			kfree(RecordResult_PenRingX_DiffMax);
+			RecordResult_PenRingX_DiffMax = NULL;
+		}
+
+		if (RecordResult_PenRingX_DiffMin) {
+			kfree(RecordResult_PenRingX_DiffMin);
+			RecordResult_PenRingX_DiffMin = NULL;
+		}
+
+		if (RecordResult_PenRingY_DiffMax) {
+			kfree(RecordResult_PenRingY_DiffMax);
+			RecordResult_PenRingY_DiffMax = NULL;
+		}
+
+		if (RecordResult_PenRingY_DiffMin) {
+			kfree(RecordResult_PenRingY_DiffMin);
+			RecordResult_PenRingY_DiffMin = NULL;
+		}
+	} /* if (ts->pen_support) */
 
 	if (RawData_Short) {
 		kfree(RawData_Short);
@@ -237,31 +488,92 @@ static void nvt_mp_buffer_deinit(void)
 		RawData_Diff_Max = NULL;
 	}
 
-	if (RawData_FWMutual) {
-		kfree(RawData_FWMutual);
-		RawData_FWMutual = NULL;
+	if (RawData_FW_Rawdata) {
+		kfree(RawData_FW_Rawdata);
+		RawData_FW_Rawdata = NULL;
 	}
 
 	if (RawData_FW_CC) {
 		kfree(RawData_FW_CC);
 		RawData_FW_CC = NULL;
 	}
+
+	if (ts->pen_support) {
+		if (RawData_PenTipX_Raw) {
+			kfree(RawData_PenTipX_Raw);
+			RawData_PenTipX_Raw = NULL;
+		}
+
+		if (RawData_PenTipY_Raw) {
+			kfree(RawData_PenTipY_Raw);
+			RawData_PenTipY_Raw = NULL;
+		}
+
+		if (RawData_PenRingX_Raw) {
+			kfree(RawData_PenRingX_Raw);
+			RawData_PenRingX_Raw = NULL;
+		}
+
+		if (RawData_PenRingY_Raw) {
+			kfree(RawData_PenRingY_Raw);
+			RawData_PenRingY_Raw = NULL;
+		}
+
+		if (RawData_PenTipX_DiffMax) {
+			kfree(RawData_PenTipX_DiffMax);
+			RawData_PenTipX_DiffMax = NULL;
+		}
+
+		if (RawData_PenTipX_DiffMin) {
+			kfree(RawData_PenTipX_DiffMin);
+			RawData_PenTipX_DiffMin = NULL;
+		}
+
+		if (RawData_PenTipY_DiffMax) {
+			kfree(RawData_PenTipY_DiffMax);
+			RawData_PenTipY_DiffMax = NULL;
+		}
+
+		if (RawData_PenTipY_DiffMin) {
+			kfree(RawData_PenTipY_DiffMin);
+			RawData_PenTipY_DiffMin = NULL;
+		}
+
+		if (RawData_PenRingX_DiffMax) {
+			kfree(RawData_PenRingX_DiffMax);
+			RawData_PenRingX_DiffMax = NULL;
+		}
+
+		if (RawData_PenRingX_DiffMin) {
+			kfree(RawData_PenRingX_DiffMin);
+			RawData_PenRingX_DiffMin = NULL;
+		}
+
+		if (RawData_PenRingY_DiffMax) {
+			kfree(RawData_PenRingY_DiffMax);
+			RawData_PenRingY_DiffMax = NULL;
+		}
+
+		if (RawData_PenRingY_DiffMin) {
+			kfree(RawData_PenRingY_DiffMin);
+			RawData_PenRingY_DiffMin = NULL;
+		}
+	} /* if (ts->pen_support) */
 }
 
 static void nvt_print_data_log_in_one_line(int32_t *data, int32_t data_num)
 {
 	char *tmp_log = NULL;
 	int32_t i = 0;
-	int32_t count = data_num * 7 + 1;
 
-	tmp_log = kzalloc(count, GFP_KERNEL);
+	tmp_log = (char *)kzalloc(data_num * 7 + 1, GFP_KERNEL);
 	if (!tmp_log) {
 		NVT_ERR("kzalloc for tmp_log failed!\n ");
 		return;
 	}
 
 	for (i = 0; i < data_num; i++) {
-		snprintf(tmp_log + i * 7, count - i * 7, "%5d, ", data[i]);
+		sprintf(tmp_log + i * 7, "%6d,", data[i]);
 	}
 	tmp_log[data_num * 7] = '\0';
 	printk("%s", tmp_log);
@@ -277,17 +589,15 @@ static void nvt_print_result_log_in_one_line(uint8_t *result, int32_t result_num
 {
 	char *tmp_log = NULL;
 	int32_t i = 0;
-	int32_t count = 0;
 
-	count = result_num * 6 + 1;
-	tmp_log = kzalloc(count, GFP_KERNEL);
+	tmp_log = (char *)kzalloc(result_num * 6 + 1, GFP_KERNEL);
 	if (!tmp_log) {
 		NVT_ERR("kzalloc for tmp_log failed!\n ");
 		return;
 	}
 
 	for (i = 0; i < result_num; i++) {
-		snprintf(tmp_log + i * 6, count - i * 6, "0x%02X, ", result[i]);
+		sprintf(tmp_log + i * 6, "0x%02X, ", result[i]);
 	}
 	tmp_log[result_num * 6] = '\0';
 	printk("%s", tmp_log);
@@ -306,7 +616,7 @@ Description:
 return:
 	n.a.
 *******************************************************/
-static void nvt_print_lmt_array(int32_t *array, int32_t x_ch, int32_t y_ch)
+static void nvt_print_data_array(int32_t *array, int32_t x_ch, int32_t y_ch)
 {
 	int32_t j = 0;
 
@@ -314,11 +624,11 @@ static void nvt_print_lmt_array(int32_t *array, int32_t x_ch, int32_t y_ch)
 		nvt_print_data_log_in_one_line(array + j * x_ch, x_ch);
 		printk("\n");
 	}
-#if TOUCH_KEY_NUM > 0
-	nvt_print_data_log_in_one_line(array + y_ch * x_ch, Key_Channel);
-	printk("\n");
-#endif /* #if TOUCH_KEY_NUM > 0 */
 }
+
+
+
+
 
 static void nvt_print_criteria(void)
 {
@@ -326,63 +636,216 @@ static void nvt_print_criteria(void)
 
 	//---PS_Config_Lmt_Short_Rawdata---
 	printk("PS_Config_Lmt_Short_Rawdata_P:\n");
-	nvt_print_lmt_array(PS_Config_Lmt_Short_Rawdata_P, X_Channel, Y_Channel);
+	nvt_print_data_array(PS_Config_Lmt_Short_Rawdata_P, X_Channel, Y_Channel);
 	printk("PS_Config_Lmt_Short_Rawdata_N:\n");
-	nvt_print_lmt_array(PS_Config_Lmt_Short_Rawdata_N, X_Channel, Y_Channel);
+	nvt_print_data_array(PS_Config_Lmt_Short_Rawdata_N, X_Channel, Y_Channel);
 
 	//---PS_Config_Lmt_Open_Rawdata---
 	printk("PS_Config_Lmt_Open_Rawdata_P:\n");
-	nvt_print_lmt_array(PS_Config_Lmt_Open_Rawdata_P, X_Channel, Y_Channel);
+	nvt_print_data_array(PS_Config_Lmt_Open_Rawdata_P, X_Channel, Y_Channel);
 	printk("PS_Config_Lmt_Open_Rawdata_N:\n");
-	nvt_print_lmt_array(PS_Config_Lmt_Open_Rawdata_N, X_Channel, Y_Channel);
+	nvt_print_data_array(PS_Config_Lmt_Open_Rawdata_N, X_Channel, Y_Channel);
 
 	//---PS_Config_Lmt_FW_Rawdata---
 	printk("PS_Config_Lmt_FW_Rawdata_P:\n");
-	nvt_print_lmt_array(PS_Config_Lmt_FW_Rawdata_P, X_Channel, Y_Channel);
+	nvt_print_data_array(PS_Config_Lmt_FW_Rawdata_P, X_Channel, Y_Channel);
 	printk("PS_Config_Lmt_FW_Rawdata_N:\n");
-	nvt_print_lmt_array(PS_Config_Lmt_FW_Rawdata_N, X_Channel, Y_Channel);
+	nvt_print_data_array(PS_Config_Lmt_FW_Rawdata_N, X_Channel, Y_Channel);
 
 	//---PS_Config_Lmt_FW_CC---
 	printk("PS_Config_Lmt_FW_CC_P:\n");
-	nvt_print_lmt_array(PS_Config_Lmt_FW_CC_P, X_Channel, Y_Channel);
+	nvt_print_data_array(PS_Config_Lmt_FW_CC_P, X_Channel, Y_Channel);
 	printk("PS_Config_Lmt_FW_CC_N:\n");
-	nvt_print_lmt_array(PS_Config_Lmt_FW_CC_N, X_Channel, Y_Channel);
+	nvt_print_data_array(PS_Config_Lmt_FW_CC_N, X_Channel, Y_Channel);
 
 	//---PS_Config_Lmt_FW_Diff---
 	printk("PS_Config_Lmt_FW_Diff_P:\n");
-	nvt_print_lmt_array(PS_Config_Lmt_FW_Diff_P, X_Channel, Y_Channel);
+	nvt_print_data_array(PS_Config_Lmt_FW_Diff_P, X_Channel, Y_Channel);
 	printk("PS_Config_Lmt_FW_Diff_N:\n");
-	nvt_print_lmt_array(PS_Config_Lmt_FW_Diff_N, X_Channel, Y_Channel);
+	nvt_print_data_array(PS_Config_Lmt_FW_Diff_N, X_Channel, Y_Channel);
+
+	if (ts->pen_support) {
+		//---PS_Config_Lmt_PenTipX_FW_Raw---
+		printk("PS_Config_Lmt_PenTipX_FW_Raw_P:\n");
+		nvt_print_data_array(PS_Config_Lmt_PenTipX_FW_Raw_P, ts->x_num, ts->y_gang_num);
+		printk("PS_Config_Lmt_PenTipX_FW_Raw_N:\n");
+		nvt_print_data_array(PS_Config_Lmt_PenTipX_FW_Raw_N, ts->x_num, ts->y_gang_num);
+
+		//---PS_Config_Lmt_PenTipY_FW_Raw---
+		printk("PS_Config_Lmt_PenTipY_FW_Raw_P:\n");
+		nvt_print_data_array(PS_Config_Lmt_PenTipY_FW_Raw_P, ts->x_gang_num, ts->y_num);
+		printk("PS_Config_Lmt_PenTipY_FW_Raw_N:\n");
+		nvt_print_data_array(PS_Config_Lmt_PenTipY_FW_Raw_N, ts->x_gang_num, ts->y_num);
+
+		//---PS_Config_Lmt_PenRingX_FW_Raw---
+		printk("PS_Config_Lmt_PenRingX_FW_Raw_P:\n");
+		nvt_print_data_array(PS_Config_Lmt_PenRingX_FW_Raw_P, ts->x_num, ts->y_gang_num);
+		printk("PS_Config_Lmt_PenRingX_FW_Raw_N:\n");
+		nvt_print_data_array(PS_Config_Lmt_PenRingX_FW_Raw_N, ts->x_num, ts->y_gang_num);
+
+		//---PS_Config_Lmt_PenRingY_FW_Raw---
+		printk("PS_Config_Lmt_PenRingY_FW_Raw_P:\n");
+		nvt_print_data_array(PS_Config_Lmt_PenRingY_FW_Raw_P, ts->x_gang_num, ts->y_num);
+		printk("PS_Config_Lmt_PenRingY_FW_Raw_N:\n");
+		nvt_print_data_array(PS_Config_Lmt_PenRingY_FW_Raw_N, ts->x_gang_num, ts->y_num);
+
+		//---PS_Config_Lmt_PenTipX_FW_Diff---
+		printk("PS_Config_Lmt_PenTipX_FW_Diff_P:\n");
+		nvt_print_data_array(PS_Config_Lmt_PenTipX_FW_Diff_P, ts->x_num, ts->y_gang_num);
+		printk("PS_Config_Lmt_PenTipX_FW_Diff_N:\n");
+		nvt_print_data_array(PS_Config_Lmt_PenTipX_FW_Diff_N, ts->x_num, ts->y_gang_num);
+
+		//---PS_Config_Lmt_PenTipY_FW_Diff---
+		printk("PS_Config_Lmt_PenTipY_FW_Diff_P:\n");
+		nvt_print_data_array(PS_Config_Lmt_PenTipY_FW_Diff_P, ts->x_gang_num, ts->y_num);
+		printk("PS_Config_Lmt_PenTipY_FW_Diff_N:\n");
+		nvt_print_data_array(PS_Config_Lmt_PenTipY_FW_Diff_N, ts->x_gang_num, ts->y_num);
+
+		//---PS_Config_Lmt_PenRingX_FW_Diff---
+		printk("PS_Config_Lmt_PenRingX_FW_Diff_P:\n");
+		nvt_print_data_array(PS_Config_Lmt_PenRingX_FW_Diff_P, ts->x_num, ts->y_gang_num);
+		printk("PS_Config_Lmt_PenRingX_FW_Diff_N:\n");
+		nvt_print_data_array(PS_Config_Lmt_PenRingX_FW_Diff_N, ts->x_num, ts->y_gang_num);
+
+		//---PS_Config_Lmt_PenRingY_FW_Diff---
+		printk("PS_Config_Lmt_PenRingY_FW_Diff_P:\n");
+		nvt_print_data_array(PS_Config_Lmt_PenRingY_FW_Diff_P, ts->x_gang_num, ts->y_num);
+		printk("PS_Config_Lmt_PenRingY_FW_Diff_N:\n");
+		nvt_print_data_array(PS_Config_Lmt_PenRingY_FW_Diff_N, ts->x_gang_num, ts->y_num);
+	} /* if (ts->pen_support) */
 
 	NVT_LOG("--\n");
 }
+
 
 static int32_t nvt_polling_hand_shake_status(void)
 {
 	uint8_t buf[8] = {0};
 	int32_t i = 0;
-	const int32_t retry = 70;
+	const int32_t retry = 250;
+
+	usleep_range(20000, 20000);
 
 	for (i = 0; i < retry; i++) {
 		//---set xdata index to EVENT BUF ADDR---
-		nvt_set_page(I2C_FW_Address, ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HANDSHAKING_or_SUB_CMD_BYTE);
+		nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HANDSHAKING_or_SUB_CMD_BYTE);
 
 		//---read fw status---
 		buf[0] = EVENT_MAP_HANDSHAKING_or_SUB_CMD_BYTE;
 		buf[1] = 0x00;
-		CTP_I2C_READ(ts->client, I2C_FW_Address, buf, 2);
+		CTP_SPI_READ(ts->client, buf, 2);
 
 		if ((buf[1] == 0xA0) || (buf[1] == 0xA1))
 			break;
 
-		usleep_range(10000, 10000);
+		usleep_range(20000, 20000);
 	}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 	if (i >= retry) {
 		NVT_ERR("polling hand shake status failed, buf[1]=0x%02X\n", buf[1]);
 
 		// Read back 5 bytes from offset EVENT_MAP_HOST_CMD for debug check
-		nvt_set_page(I2C_FW_Address, ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
+		nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
 
 		buf[0] = EVENT_MAP_HOST_CMD;
 		buf[1] = 0x00;
@@ -390,7 +853,7 @@ static int32_t nvt_polling_hand_shake_status(void)
 		buf[3] = 0x00;
 		buf[4] = 0x00;
 		buf[5] = 0x00;
-		CTP_I2C_READ(ts->client, I2C_FW_Address, buf, 6);
+		CTP_SPI_READ(ts->client, buf, 6);
 		NVT_ERR("Read back 5 bytes from offset EVENT_MAP_HOST_CMD: 0x%02X, 0x%02X, 0x%02X, 0x%02X, 0x%02X\n", buf[1], buf[2], buf[3], buf[4], buf[5]);
 
 		return -1;
@@ -409,18 +872,18 @@ static int8_t nvt_switch_FreqHopEnDis(uint8_t FreqHopEnDis)
 
 	for (retry = 0; retry < 20; retry++) {
 		//---set xdata index to EVENT BUF ADDR---
-		nvt_set_page(I2C_FW_Address, ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
+		nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
 
 		//---switch FreqHopEnDis---
 		buf[0] = EVENT_MAP_HOST_CMD;
 		buf[1] = FreqHopEnDis;
-		CTP_I2C_WRITE(ts->client, I2C_FW_Address, buf, 2);
+		CTP_SPI_WRITE(ts->client, buf, 2);
 
 		msleep(35);
 
 		buf[0] = EVENT_MAP_HOST_CMD;
 		buf[1] = 0xFF;
-		CTP_I2C_READ(ts->client, I2C_FW_Address, buf, 2);
+		CTP_SPI_READ(ts->client, buf, 2);
 
 		if (buf[1] == 0x00)
 			break;
@@ -443,9 +906,9 @@ static int32_t nvt_read_baseline(int32_t *xdata)
 	uint32_t x = 0;
 	uint32_t y = 0;
 	int32_t iArrayIndex = 0;
-#if TOUCH_KEY_NUM > 0
-	int32_t k = 0;
-#endif /* #if TOUCH_KEY_NUM > 0 */
+
+
+
 
 	NVT_LOG("++\n");
 
@@ -459,12 +922,24 @@ static int32_t nvt_read_baseline(int32_t *xdata)
 			xdata[iArrayIndex] = (int16_t)xdata[iArrayIndex];
 		}
 	}
-#if TOUCH_KEY_NUM > 0
-	for (k = 0; k < Key_Channel; k++) {
-		iArrayIndex = Y_Channel * X_Channel + k;
-		xdata[iArrayIndex] = (int16_t)xdata[iArrayIndex];
-	}
-#endif /* #if TOUCH_KEY_NUM > 0 */
+
+	printk("%s:\n", __func__);
+	nvt_print_data_array(xdata, X_Channel, Y_Channel);
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 	NVT_LOG("--\n");
 
@@ -478,9 +953,9 @@ static int32_t nvt_read_CC(int32_t *xdata)
 	uint32_t x = 0;
 	uint32_t y = 0;
 	int32_t iArrayIndex = 0;
-#if TOUCH_KEY_NUM > 0
-	int32_t k = 0;
-#endif /* #if TOUCH_KEY_NUM > 0 */
+
+
+
 
 	NVT_LOG("++\n");
 
@@ -497,12 +972,85 @@ static int32_t nvt_read_CC(int32_t *xdata)
 			xdata[iArrayIndex] = (int16_t)xdata[iArrayIndex];
 		}
 	}
-#if TOUCH_KEY_NUM > 0
-	for (k = 0; k < Key_Channel; k++) {
-		iArrayIndex = Y_Channel * X_Channel + k;
-		xdata[iArrayIndex] = (int16_t)xdata[iArrayIndex];
-	}
-#endif /* #if TOUCH_KEY_NUM > 0 */
+
+	printk("%s:\n", __func__);
+	nvt_print_data_array(xdata, X_Channel, Y_Channel);
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+	NVT_LOG("--\n");
+
+	return 0;
+}
+
+static int32_t nvt_read_pen_baseline(void)
+{
+
+
+
+
+	NVT_LOG("++\n");
+
+	nvt_read_get_num_mdata(ts->mmap->PEN_2D_BL_TIP_X_ADDR, RawData_PenTipX_Raw, ts->x_num * ts->y_gang_num);
+	nvt_read_get_num_mdata(ts->mmap->PEN_2D_BL_TIP_Y_ADDR, RawData_PenTipY_Raw, ts->x_gang_num * ts->y_num);
+	nvt_read_get_num_mdata(ts->mmap->PEN_2D_BL_RING_X_ADDR, RawData_PenRingX_Raw, ts->x_num * ts->y_gang_num);
+	nvt_read_get_num_mdata(ts->mmap->PEN_2D_BL_RING_Y_ADDR, RawData_PenRingY_Raw, ts->x_gang_num * ts->y_num);
+
+	// Save Rawdata to CSV file
+	printk("%s:RawData_PenTipX_Raw\n", __func__);
+	nvt_print_data_array(RawData_PenTipX_Raw, ts->x_num, ts->y_gang_num);
+
+	printk("%s:RawData_PenTipY_Raw\n", __func__);
+	nvt_print_data_array(RawData_PenTipY_Raw, ts->x_gang_num, ts->y_num);
+
+	printk("%s:RawData_PenRingX_Raw\n", __func__);
+	nvt_print_data_array(RawData_PenRingX_Raw, ts->x_num, ts->y_gang_num);
+
+	printk("%s:RawData_PenRingY_Raw\n", __func__);
+	nvt_print_data_array(RawData_PenRingY_Raw, ts->x_gang_num, ts->y_num);
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 	NVT_LOG("--\n");
 
@@ -514,7 +1062,7 @@ static void nvt_enable_noise_collect(int32_t frame_num)
 	uint8_t buf[8] = {0};
 
 	//---set xdata index to EVENT BUF ADDR---
-	nvt_set_page(I2C_FW_Address, ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
+	nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
 
 	//---enable noise collect---
 	buf[0] = EVENT_MAP_HOST_CMD;
@@ -522,7 +1070,7 @@ static void nvt_enable_noise_collect(int32_t frame_num)
 	buf[2] = 0xAA;
 	buf[3] = frame_num;
 	buf[4] = 0x00;
-	CTP_I2C_WRITE(ts->client, I2C_FW_Address, buf, 5);
+	CTP_SPI_WRITE(ts->client, buf, 5);
 }
 
 static int32_t nvt_read_fw_noise(int32_t *xdata)
@@ -533,9 +1081,13 @@ static int32_t nvt_read_fw_noise(int32_t *xdata)
 	uint32_t y = 0;
 	int32_t iArrayIndex = 0;
 	int32_t frame_num = 0;
-#if TOUCH_KEY_NUM > 0
-	int32_t k = 0;
-#endif /* #if TOUCH_KEY_NUM > 0 */
+
+
+
+
+
+
+
 
 	NVT_LOG("++\n");
 
@@ -556,10 +1108,6 @@ static int32_t nvt_read_fw_noise(int32_t *xdata)
 		return -EAGAIN;
 	}
 
-	if (nvt_get_fw_info()) {
-		return -EAGAIN;
-	}
-
 	if (nvt_get_fw_pipe() == 0)
 		nvt_read_mdata(ts->mmap->DIFF_PIPE0_ADDR, ts->mmap->DIFF_BTN_PIPE0_ADDR);
 	else
@@ -574,16 +1122,144 @@ static int32_t nvt_read_fw_noise(int32_t *xdata)
 			RawData_Diff_Min[iArrayIndex] = (int8_t)(xdata[iArrayIndex] & 0xFF);
 		}
 	}
-#if TOUCH_KEY_NUM > 0
-	for (k = 0; k < Key_Channel; k++) {
-		iArrayIndex = Y_Channel * X_Channel + k;
-		RawData_Diff_Max[iArrayIndex] = (int8_t)((xdata[iArrayIndex] >> 8) & 0xFF);
-		RawData_Diff_Min[iArrayIndex] = (int8_t)(xdata[iArrayIndex] & 0xFF);
-	}
-#endif /* #if TOUCH_KEY_NUM > 0 */
+
+	if (ts->pen_support) {
+		// get pen noise data
+		nvt_read_get_num_mdata(ts->mmap->PEN_2D_DIFF_TIP_X_ADDR, RawData_PenTipX_DiffMax, ts->x_num * ts->y_gang_num);
+		nvt_read_get_num_mdata(ts->mmap->PEN_2D_RAW_TIP_X_ADDR, RawData_PenTipX_DiffMin, ts->x_num * ts->y_gang_num);
+		nvt_read_get_num_mdata(ts->mmap->PEN_2D_DIFF_TIP_Y_ADDR, RawData_PenTipY_DiffMax, ts->x_gang_num * ts->y_num);
+		nvt_read_get_num_mdata(ts->mmap->PEN_2D_RAW_TIP_Y_ADDR, RawData_PenTipY_DiffMin, ts->x_gang_num * ts->y_num);
+		nvt_read_get_num_mdata(ts->mmap->PEN_2D_DIFF_RING_X_ADDR, RawData_PenRingX_DiffMax, ts->x_num * ts->y_gang_num);
+		nvt_read_get_num_mdata(ts->mmap->PEN_2D_RAW_RING_X_ADDR, RawData_PenRingX_DiffMin, ts->x_num * ts->y_gang_num);
+		nvt_read_get_num_mdata(ts->mmap->PEN_2D_DIFF_RING_Y_ADDR, RawData_PenRingY_DiffMax, ts->x_gang_num * ts->y_num);
+		nvt_read_get_num_mdata(ts->mmap->PEN_2D_RAW_RING_Y_ADDR, RawData_PenRingY_DiffMin, ts->x_gang_num * ts->y_num);
+	} /* if (ts->pen_support) */
 
 	//---Leave Test Mode---
 	nvt_change_mode(NORMAL_MODE);
+
+	printk("%s:RawData_Diff_Max:\n", __func__);
+	nvt_print_data_array(RawData_Diff_Max, X_Channel, Y_Channel);
+
+	printk("%s:RawData_Diff_Min:\n", __func__);
+	nvt_print_data_array(RawData_Diff_Min, X_Channel, Y_Channel);
+
+	if (ts->pen_support) {
+		printk("%s:RawData_PenTipX_DiffMax:\n", __func__);
+		nvt_print_data_array(RawData_PenTipX_DiffMax, ts->x_num, ts->y_gang_num);
+
+		printk("%s:RawData_PenTipX_DiffMin:\n", __func__);
+		nvt_print_data_array(RawData_PenTipX_DiffMin, ts->x_num, ts->y_gang_num);
+
+		printk("%s:RawData_PenTipY_DiffMax:\n", __func__);
+		nvt_print_data_array(RawData_PenTipY_DiffMax, ts->x_gang_num, ts->y_num);
+
+		printk("%s:RawData_PenTipY_DiffMin:\n", __func__);
+		nvt_print_data_array(RawData_PenTipY_DiffMin, ts->x_gang_num, ts->y_num);
+
+		printk("%s:RawData_PenRingX_DiffMax:\n", __func__);
+		nvt_print_data_array(RawData_PenRingX_DiffMax, ts->x_num, ts->y_gang_num);
+
+		printk("%s:RawData_PenRingX_DiffMin:\n", __func__);
+		nvt_print_data_array(RawData_PenRingX_DiffMin, ts->x_num, ts->y_gang_num);
+
+		printk("%s:RawData_PenRingY_DiffMax:\n", __func__);
+		nvt_print_data_array(RawData_PenRingY_DiffMax, ts->x_gang_num, ts->y_num);
+
+		printk("%s:RawData_PenRingY_DiffMin:\n", __func__);
+		nvt_print_data_array(RawData_PenRingY_DiffMin, ts->x_gang_num, ts->y_num);
+	} /* if (ts->pen_support) */
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 	NVT_LOG("--\n");
 
@@ -595,7 +1271,7 @@ static void nvt_enable_open_test(void)
 	uint8_t buf[8] = {0};
 
 	//---set xdata index to EVENT BUF ADDR---
-	nvt_set_page(I2C_FW_Address, ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
+	nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
 
 	//---enable open test---
 	buf[0] = EVENT_MAP_HOST_CMD;
@@ -603,7 +1279,7 @@ static void nvt_enable_open_test(void)
 	buf[2] = 0xAA;
 	buf[3] = 0x02;
 	buf[4] = 0x00;
-	CTP_I2C_WRITE(ts->client, I2C_FW_Address, buf, 5);
+	CTP_SPI_WRITE(ts->client, buf, 5);
 }
 
 static void nvt_enable_short_test(void)
@@ -611,7 +1287,7 @@ static void nvt_enable_short_test(void)
 	uint8_t buf[8] = {0};
 
 	//---set xdata index to EVENT BUF ADDR---
-	nvt_set_page(I2C_FW_Address, ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
+	nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
 
 	//---enable short test---
 	buf[0] = EVENT_MAP_HOST_CMD;
@@ -619,7 +1295,7 @@ static void nvt_enable_short_test(void)
 	buf[2] = 0xAA;
 	buf[3] = 0x02;
 	buf[4] = 0x00;
-	CTP_I2C_WRITE(ts->client, I2C_FW_Address, buf, 5);
+	CTP_SPI_WRITE(ts->client, buf, 5);
 }
 
 static int32_t nvt_read_fw_open(int32_t *xdata)
@@ -628,11 +1304,11 @@ static int32_t nvt_read_fw_open(int32_t *xdata)
 	uint8_t *rawdata_buf = NULL;
 	uint32_t x = 0;
 	uint32_t y = 0;
-	uint8_t buf[128] = {0};
-#if TOUCH_KEY_NUM > 0
-	uint32_t raw_btn_pipe_addr = 0;
-	int32_t k = 0;
-#endif /* #if TOUCH_KEY_NUM > 0 */
+	uint8_t buf[256] = {0};
+
+
+
+
 
 	NVT_LOG("++\n");
 
@@ -647,11 +1323,11 @@ static int32_t nvt_read_fw_open(int32_t *xdata)
 		return -EAGAIN;
 	}
 
-#if TOUCH_KEY_NUM > 0
-	rawdata_buf = kzalloc((IC_X_CFG_SIZE * IC_Y_CFG_SIZE + IC_KEY_CFG_SIZE) * 2, GFP_KERNEL);
-#else
-	rawdata_buf = kzalloc(IC_X_CFG_SIZE * IC_Y_CFG_SIZE * 2, GFP_KERNEL);
-#endif /* #if TOUCH_KEY_NUM > 0 */
+
+
+
+
+	rawdata_buf = (uint8_t *)kzalloc(IC_X_CFG_SIZE * IC_Y_CFG_SIZE * 2, GFP_KERNEL);
 	if (!rawdata_buf) {
 		NVT_ERR("kzalloc for rawdata_buf failed!\n");
 		return -ENOMEM;
@@ -664,23 +1340,11 @@ static int32_t nvt_read_fw_open(int32_t *xdata)
 
 	for (y = 0; y < IC_Y_CFG_SIZE; y++) {
 		//---change xdata index---
-		nvt_set_page(I2C_FW_Address, raw_pipe_addr + y * IC_X_CFG_SIZE * 2);
+		nvt_set_page(raw_pipe_addr + y * IC_X_CFG_SIZE * 2);
 		buf[0] = (uint8_t)((raw_pipe_addr + y * IC_X_CFG_SIZE * 2) & 0xFF);
-		CTP_I2C_READ(ts->client, I2C_FW_Address, buf, IC_X_CFG_SIZE * 2 + 1);
+		CTP_SPI_READ(ts->client, buf, IC_X_CFG_SIZE * 2 + 1);
 		memcpy(rawdata_buf + y * IC_X_CFG_SIZE * 2, buf + 1, IC_X_CFG_SIZE * 2);
 	}
-#if TOUCH_KEY_NUM > 0
-	if (nvt_get_fw_pipe() == 0)
-		raw_btn_pipe_addr = ts->mmap->RAW_BTN_PIPE0_ADDR;
-	else
-		raw_btn_pipe_addr = ts->mmap->RAW_BTN_PIPE1_ADDR;
-
-	//---change xdata index---
-	nvt_set_page(I2C_FW_Address, raw_btn_pipe_addr);
-	buf[0] = (uint8_t)(raw_btn_pipe_addr & 0xFF);
-	CTP_I2C_READ(ts->client, I2C_FW_Address, buf, IC_KEY_CFG_SIZE * 2 + 1);
-	memcpy(rawdata_buf + IC_Y_CFG_SIZE * IC_X_CFG_SIZE * 2, buf + 1, IC_KEY_CFG_SIZE * 2);
-#endif /* #if TOUCH_KEY_NUM > 0 */
 
 	for (y = 0; y < IC_Y_CFG_SIZE; y++) {
 		for (x = 0; x < IC_X_CFG_SIZE; x++) {
@@ -689,12 +1353,6 @@ static int32_t nvt_read_fw_open(int32_t *xdata)
 			}
 		}
 	}
-#if TOUCH_KEY_NUM > 0
-	for (k = 0; k < IC_KEY_CFG_SIZE; k++) {
-		if (AIN_KEY[k] != 0xFF)
-			xdata[Y_Channel * X_Channel + AIN_KEY[k]] = (int16_t)(rawdata_buf[(IC_Y_CFG_SIZE * IC_X_CFG_SIZE + k) * 2] + 256 * rawdata_buf[(IC_Y_CFG_SIZE * IC_X_CFG_SIZE + k) * 2 + 1]);
-	}
-#endif /* #if TOUCH_KEY_NUM > 0 */
 
 	if (rawdata_buf) {
 		kfree(rawdata_buf);
@@ -703,6 +1361,36 @@ static int32_t nvt_read_fw_open(int32_t *xdata)
 
 	//---Leave Test Mode---
 	nvt_change_mode(NORMAL_MODE);
+
+
+	printk("%s:RawData_Open\n", __func__);
+	nvt_print_data_array(xdata, X_Channel, Y_Channel);
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 	NVT_LOG("--\n");
 
@@ -715,12 +1403,12 @@ static int32_t nvt_read_fw_short(int32_t *xdata)
 	uint8_t *rawdata_buf = NULL;
 	uint32_t x = 0;
 	uint32_t y = 0;
-	uint8_t buf[128] = {0};
+	uint8_t buf[256] = {0};
 	int32_t iArrayIndex = 0;
-#if TOUCH_KEY_NUM > 0
-	uint32_t raw_btn_pipe_addr = 0;
-	int32_t k = 0;
-#endif /* #if TOUCH_KEY_NUM > 0 */
+
+
+
+
 
 	NVT_LOG("++\n");
 
@@ -735,11 +1423,11 @@ static int32_t nvt_read_fw_short(int32_t *xdata)
 		return -EAGAIN;
 	}
 
-#if TOUCH_KEY_NUM > 0
-    rawdata_buf = kzalloc((X_Channel * Y_Channel + Key_Channel) * 2, GFP_KERNEL);
-#else
-    rawdata_buf = kzalloc(X_Channel * Y_Channel * 2, GFP_KERNEL);
-#endif /* #if TOUCH_KEY_NUM > 0 */
+
+
+
+
+    rawdata_buf = (uint8_t *)kzalloc(X_Channel * Y_Channel * 2, GFP_KERNEL);
 	if (!rawdata_buf) {
 		NVT_ERR("kzalloc for rawdata_buf failed!\n");
 		return -ENOMEM;
@@ -752,23 +1440,11 @@ static int32_t nvt_read_fw_short(int32_t *xdata)
 
 	for (y = 0; y < Y_Channel; y++) {
 		//---change xdata index---
-		nvt_set_page(I2C_FW_Address, raw_pipe_addr + y * X_Channel * 2);
+		nvt_set_page(raw_pipe_addr + y * X_Channel * 2);
 		buf[0] = (uint8_t)((raw_pipe_addr + y * X_Channel * 2) & 0xFF);
-		CTP_I2C_READ(ts->client, I2C_FW_Address, buf, X_Channel * 2 + 1);
+		CTP_SPI_READ(ts->client, buf, X_Channel * 2 + 1);
 		memcpy(rawdata_buf + y * X_Channel * 2, buf + 1, X_Channel * 2);
 	}
-#if TOUCH_KEY_NUM > 0
-	if (nvt_get_fw_pipe() == 0)
-		raw_btn_pipe_addr = ts->mmap->RAW_BTN_PIPE0_ADDR;
-	else
-		raw_btn_pipe_addr = ts->mmap->RAW_BTN_PIPE1_ADDR;
-
-    //---change xdata index---
-	nvt_set_page(I2C_FW_Address, raw_btn_pipe_addr);
-	buf[0] = (uint8_t)(raw_btn_pipe_addr & 0xFF);
-	CTP_I2C_READ(ts->client, I2C_FW_Address, buf, Key_Channel * 2 + 1);
-	memcpy(rawdata_buf + Y_Channel * X_Channel * 2, buf + 1, Key_Channel * 2);
-#endif /* #if TOUCH_KEY_NUM > 0 */
 
 	for (y = 0; y < Y_Channel; y++) {
 		for (x = 0; x < X_Channel; x++) {
@@ -776,12 +1452,6 @@ static int32_t nvt_read_fw_short(int32_t *xdata)
 			xdata[iArrayIndex] = (int16_t)(rawdata_buf[iArrayIndex * 2] + 256 * rawdata_buf[iArrayIndex * 2 + 1]);
 		}
 	}
-#if TOUCH_KEY_NUM > 0
-	for (k = 0; k < Key_Channel; k++) {
-		iArrayIndex = Y_Channel * X_Channel + k;
-		xdata[iArrayIndex] = (int16_t)(rawdata_buf[iArrayIndex * 2] + 256 * rawdata_buf[iArrayIndex * 2 + 1]);
-	}
-#endif /* #if TOUCH_KEY_NUM > 0 */
 
 	if (rawdata_buf) {
 		kfree(rawdata_buf);
@@ -790,6 +1460,35 @@ static int32_t nvt_read_fw_short(int32_t *xdata)
 
 	//---Leave Test Mode---
 	nvt_change_mode(NORMAL_MODE);
+
+	printk("%s:RawData_Short\n", __func__);
+	nvt_print_data_array(xdata, X_Channel, Y_Channel);
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 	NVT_LOG("--\n");
 
@@ -807,9 +1506,6 @@ static int32_t RawDataTest_SinglePoint_Sub(int32_t rawdata[], uint8_t RecordResu
 {
 	int32_t i = 0;
 	int32_t j = 0;
-#if TOUCH_KEY_NUM > 0
-    int32_t k = 0;
-#endif /* #if TOUCH_KEY_NUM > 0 */
 	int32_t iArrayIndex = 0;
 	bool isPass = true;
 
@@ -826,19 +1522,6 @@ static int32_t RawDataTest_SinglePoint_Sub(int32_t rawdata[], uint8_t RecordResu
 				RecordResult[iArrayIndex] |= 0x02;
 		}
 	}
-#if TOUCH_KEY_NUM > 0
-	for (k = 0; k < Key_Channel; k++) {
-		iArrayIndex = y_ch * x_ch + k;
-
-		RecordResult[iArrayIndex] = 0x00; // default value for PASS
-
-		if(rawdata[iArrayIndex] > Rawdata_Limit_Postive[iArrayIndex])
-			RecordResult[iArrayIndex] |= 0x01;
-
-		if(rawdata[iArrayIndex] < Rawdata_Limit_Negative[iArrayIndex])
-			RecordResult[iArrayIndex] |= 0x02;
-	}
-#endif /* #if TOUCH_KEY_NUM > 0 */
 
 	//---Check RecordResult---
 	for (j = 0; j < y_ch; j++) {
@@ -849,17 +1532,8 @@ static int32_t RawDataTest_SinglePoint_Sub(int32_t rawdata[], uint8_t RecordResu
 			}
 		}
 	}
-#if TOUCH_KEY_NUM > 0
-	for (k = 0; k < Key_Channel; k++) {
-		iArrayIndex = y_ch * x_ch + k;
-		if (RecordResult[iArrayIndex] != 0) {
-			isPass = false;
-			break;
-		}
-	}
-#endif /* #if TOUCH_KEY_NUM > 0 */
 
-	if (!isPass) {
+	if (isPass == false) {
 		return -1; // FAIL
 	} else {
 		return 0; // PASS
@@ -878,13 +1552,11 @@ void print_selftest_result(struct seq_file *m, int32_t TestResult, uint8_t Recor
 	int32_t i = 0;
 	int32_t j = 0;
 	int32_t iArrayIndex = 0;
-#if TOUCH_KEY_NUM > 0
-	int32_t k = 0;
-#endif /* #if TOUCH_KEY_NUM > 0 */
 
 	switch (TestResult) {
 		case 0:
-			nvt_mp_seq_printf(m, " PASS!\n");
+			nvt_mp_seq_printf(m, " PASS.\n");
+			goto print_test_data;
 			break;
 
 		case 1:
@@ -903,34 +1575,17 @@ void print_selftest_result(struct seq_file *m, int32_t TestResult, uint8_t Recor
 					nvt_print_result_log_in_one_line(RecordResult + i * x_len, x_len);
 				nvt_mp_seq_printf(m, "\n");
 			}
-#if TOUCH_KEY_NUM > 0
-			for (k = 0; k < Key_Channel; k++) {
-				iArrayIndex = y_len * x_len + k;
-				seq_printf(m, "0x%02X, ", RecordResult[iArrayIndex]);
-			}
-			if (!nvt_mp_test_result_printed)
-				nvt_print_result_log_in_one_line(RecordResult + y_len * x_len, Key_Channel);
-			nvt_mp_seq_printf(m, "\n");
-#endif /* #if TOUCH_KEY_NUM > 0 */
+print_test_data:
 			nvt_mp_seq_printf(m, "ReadData:\n");
 			for (i = 0; i < y_len; i++) {
 				for (j = 0; j < x_len; j++) {
 					iArrayIndex = i * x_len + j;
-					seq_printf(m, "%5d, ", rawdata[iArrayIndex]);
+					seq_printf(m, "%6d,", rawdata[iArrayIndex]);
 				}
 				if (!nvt_mp_test_result_printed)
 					nvt_print_data_log_in_one_line(rawdata + i * x_len, x_len);
 				nvt_mp_seq_printf(m, "\n");
 			}
-#if TOUCH_KEY_NUM > 0
-			for (k = 0; k < Key_Channel; k++) {
-				iArrayIndex = y_len * x_len + k;
-				seq_printf(m, "%5d, ", rawdata[iArrayIndex]);
-			}
-			if (!nvt_mp_test_result_printed)
-				nvt_print_data_log_in_one_line(rawdata + y_len * x_len, Key_Channel);
-			nvt_mp_seq_printf(m, "\n");
-#endif /* #if TOUCH_KEY_NUM > 0 */
 			break;
 	}
 	nvt_mp_seq_printf(m, "\n");
@@ -941,6 +1596,56 @@ Description:
 	Novatek touchscreen self-test sequence print show
 	function.
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 return:
 	Executive outcomes. 0---succeed.
 *******************************************************/
@@ -948,47 +1653,174 @@ static int32_t c_show_selftest(struct seq_file *m, void *v)
 {
 	NVT_LOG("++\n");
 
-	nvt_mp_seq_printf(m, "FW Version: %d\n\n", fw_ver);
+	if (ts->pen_support) {
+		if ((TestResult_Short == 0) && (TestResult_Open == 0) &&
+			(TestResult_FW_Rawdata == 0) && (TestResult_FW_CC == 0) &&
+			(TestResult_Noise == 0) &&
+			(TestResult_Pen_FW_Raw == 0) && (TestResult_Pen_Noise == 0)) {
+			nvt_mp_seq_printf(m, "Selftest PASS.\n\n");
+		} else {
+			nvt_mp_seq_printf(m, "Selftest FAIL!\n\n");
+		}
+	} else {
+		if ((TestResult_Short == 0) && (TestResult_Open == 0) &&
+			(TestResult_FW_Rawdata == 0) && (TestResult_FW_CC == 0) &&
+			(TestResult_Noise == 0)) {
+			nvt_mp_seq_printf(m, "Selftest PASS.\n\n");
+		} else {
+			nvt_mp_seq_printf(m, "Selftest FAIL!\n\n");
+		}
+	}
+
+	nvt_mp_seq_printf(m, "FW Version: %d, NVT PID: 0x%04X\n\n", fw_ver, nvt_pid);
 
 	nvt_mp_seq_printf(m, "Short Test");
-
 	print_selftest_result(m, TestResult_Short, RecordResult_Short, RawData_Short, X_Channel, Y_Channel);
 
 	nvt_mp_seq_printf(m, "Open Test");
 	print_selftest_result(m, TestResult_Open, RecordResult_Open, RawData_Open, X_Channel, Y_Channel);
 
 	nvt_mp_seq_printf(m, "FW Rawdata Test");
-	if ((TestResult_FW_Rawdata == 0) || (TestResult_FW_Rawdata == 1)) {
-		 print_selftest_result(m, TestResult_FWMutual, RecordResult_FWMutual, RawData_FWMutual, X_Channel, Y_Channel);
-	} else { // TestResult_FW_Rawdata is -1
-		nvt_mp_seq_printf(m, " FAIL!\n");
-		if (TestResult_FWMutual == -1) {
-			nvt_mp_seq_printf(m, "FW Mutual");
-			print_selftest_result(m, TestResult_FWMutual, RecordResult_FWMutual, RawData_FWMutual, X_Channel, Y_Channel);
-		}
-		if (TestResult_FW_CC == -1) {
-			nvt_mp_seq_printf(m, "FW CC");
-			print_selftest_result(m, TestResult_FW_CC, RecordResult_FW_CC, RawData_FW_CC, X_Channel, Y_Channel);
-		}
-	}
+	print_selftest_result(m, TestResult_FW_Rawdata, RecordResult_FW_Rawdata, RawData_FW_Rawdata, X_Channel, Y_Channel);
+
+	nvt_mp_seq_printf(m, "FW CC Test");
+	print_selftest_result(m, TestResult_FW_CC, RecordResult_FW_CC, RawData_FW_CC, X_Channel, Y_Channel);
 
 	nvt_mp_seq_printf(m, "Noise Test");
-	if ((TestResult_Noise == 0) || (TestResult_Noise == 1)) {
-		print_selftest_result(m, TestResult_FW_DiffMax, RecordResult_FW_DiffMax, RawData_Diff_Max, X_Channel, Y_Channel);
-	} else { // TestResult_Noise is -1
+	if (TestResult_Noise == 0)
+		nvt_mp_seq_printf(m, " PASS.\n");
+	else if (TestResult_Noise == 1)
+		nvt_mp_seq_printf(m, " ERROR! Read Data FAIL!\n");
+	else
 		nvt_mp_seq_printf(m, " FAIL!\n");
+	nvt_mp_seq_printf(m, "FW Diff Max");
+	print_selftest_result(m, TestResult_FW_DiffMax, RecordResult_FW_DiffMax, RawData_Diff_Max, X_Channel, Y_Channel);
+	nvt_mp_seq_printf(m, "FW Diff Min");
+	print_selftest_result(m, TestResult_FW_DiffMin, RecordResult_FW_DiffMin, RawData_Diff_Min, X_Channel, Y_Channel);
 
-		if (TestResult_FW_DiffMax == -1) {
-			nvt_mp_seq_printf(m, "FW Diff Max");
-			print_selftest_result(m, TestResult_FW_DiffMax, RecordResult_FW_DiffMax, RawData_Diff_Max, X_Channel, Y_Channel);
-		}
-		if (TestResult_FW_DiffMin == -1) {
-			nvt_mp_seq_printf(m, "FW Diff Min");
-			print_selftest_result(m, TestResult_FW_DiffMin, RecordResult_FW_DiffMin, RawData_Diff_Min, X_Channel, Y_Channel);
-		}
-	}
+	if (ts->pen_support) {
+		nvt_mp_seq_printf(m, "Pen FW Rawdata Test");
+		if (TestResult_Pen_FW_Raw == 0)
+			nvt_mp_seq_printf(m, " PASS.\n");
+		else if (TestResult_Pen_FW_Raw == 1)
+			nvt_mp_seq_printf(m, " ERROR! Read Data FAIL!\n");
+		else
+			nvt_mp_seq_printf(m, " FAIL!\n");
+		nvt_mp_seq_printf(m, "Pen Tip X Raw");
+		print_selftest_result(m, TestResult_PenTipX_Raw, RecordResult_PenTipX_Raw, RawData_PenTipX_Raw, ts->x_num, ts->y_gang_num);
+		nvt_mp_seq_printf(m, "Pen Tip Y Raw");
+		print_selftest_result(m, TestResult_PenTipY_Raw, RecordResult_PenTipY_Raw, RawData_PenTipY_Raw, ts->x_gang_num, ts->y_num);
+		nvt_mp_seq_printf(m, "Pen Ring X Raw");
+		print_selftest_result(m, TestResult_PenRingX_Raw, RecordResult_PenRingX_Raw, RawData_PenRingX_Raw, ts->x_num, ts->y_gang_num);
+		nvt_mp_seq_printf(m, "Pen Ring Y Raw");
+		print_selftest_result(m, TestResult_PenRingY_Raw, RecordResult_PenRingY_Raw, RawData_PenRingY_Raw, ts->x_gang_num, ts->y_num);
+
+		nvt_mp_seq_printf(m, "Pen Noise Test");
+		if (TestResult_Pen_Noise == 0)
+			nvt_mp_seq_printf(m, " PASS.\n");
+		else if (TestResult_Pen_Noise == 1)
+			nvt_mp_seq_printf(m, " ERROR! Read Data FAIL!\n");
+		else
+			nvt_mp_seq_printf(m, " FAIL!\n");
+		nvt_mp_seq_printf(m, "Pen Tip X Diff Max");
+		print_selftest_result(m, TestResult_PenTipX_DiffMax, RecordResult_PenTipX_DiffMax, RawData_PenTipX_DiffMax, ts->x_num, ts->y_gang_num);
+		nvt_mp_seq_printf(m, "Pen Tip X Diff Min");
+		print_selftest_result(m, TestResult_PenTipX_DiffMin, RecordResult_PenTipX_DiffMin, RawData_PenTipX_DiffMin, ts->x_num, ts->y_gang_num);
+		nvt_mp_seq_printf(m, "Pen Tip Y Diff Max");
+		print_selftest_result(m, TestResult_PenTipY_DiffMax, RecordResult_PenTipY_DiffMax, RawData_PenTipY_DiffMax, ts->x_gang_num, ts->y_num);
+		nvt_mp_seq_printf(m, "Pen Tip Y Diff Min");
+		print_selftest_result(m, TestResult_PenTipY_DiffMin, RecordResult_PenTipY_DiffMin, RawData_PenTipY_DiffMin, ts->x_gang_num, ts->y_num);
+		nvt_mp_seq_printf(m, "Pen Ring X Diff Max");
+		print_selftest_result(m, TestResult_PenRingX_DiffMax, RecordResult_PenRingX_DiffMax, RawData_PenRingX_DiffMax, ts->x_num, ts->y_gang_num);
+		nvt_mp_seq_printf(m, "Pen Ring X Diff Min");
+		print_selftest_result(m, TestResult_PenRingX_DiffMin, RecordResult_PenRingX_DiffMin, RawData_PenRingX_DiffMin, ts->x_num, ts->y_gang_num);
+		nvt_mp_seq_printf(m, "Pen Ring Y Diff Max");
+		print_selftest_result(m, TestResult_PenRingY_DiffMax, RecordResult_PenRingY_DiffMax, RawData_PenRingY_DiffMax, ts->x_gang_num, ts->y_num);
+		nvt_mp_seq_printf(m, "Pen Ring Y Diff Min");
+		print_selftest_result(m, TestResult_PenRingY_DiffMin, RecordResult_PenRingY_DiffMin, RawData_PenRingY_DiffMin, ts->x_gang_num, ts->y_num);
+	} /* if (ts->pen_support) */
 
 	nvt_mp_test_result_printed = 1;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 	NVT_LOG("--\n");
 
@@ -1045,6 +1877,272 @@ const struct seq_operations nvt_selftest_seq_ops = {
 	.show   = c_show_selftest
 };
 
+/* add for tp_selftest */
+static void print_selftest_result_on_log(int32_t TestResult, uint8_t RecordResult[], int32_t rawdata[], uint8_t x_len, uint8_t y_len)
+{
+	int32_t i = 0;
+	//--- Print Record Result ---
+	for (i = 0; i < y_len; i++) {
+		nvt_print_result_log_in_one_line(RecordResult + i * x_len, x_len);
+	}
+	//--- Print RawData ---
+	for (i = 0; i < y_len; i++) {
+		nvt_print_data_log_in_one_line(rawdata + i * x_len, x_len);
+	}
+}
+
+
+
+
+
+
+
+/*******************************************************
+ * Description:
+ * 	Novatek touchscreen /proc/tp_selftest callback function.
+ * 	return:
+ * 		Executive outcomes. 0---succeed. negative---failed.
+ * 		*******************************************************/
+int lct_nvt_tp_selftest_callback(unsigned char cmd)
+{
+	int ret = 0;
+	struct device_node *np = ts->client->dev.of_node;
+	unsigned char mpcriteria[32] = {0};	//novatek-mp-criteria-default
+	TestResult_Short = 0;
+	TestResult_Open = 0;
+	TestResult_FW_Rawdata = 0;
+	TestResult_FWMutual = 0;
+	TestResult_FW_CC = 0;
+	TestResult_Noise = 0;
+	TestResult_FW_DiffMax = 0;
+	TestResult_FW_DiffMin = 0;
+	NVT_LOG("++\n");
+	switch (cmd) {
+	case TP_SELFTEST_CMD_LONGCHEER_MMI:
+		NVT_LOG("touch selftest command: mmi\n");
+		break;
+	case TP_SELFTEST_CMD_XIAOMI_I2C:
+		NVT_LOG("touch selftest command: i2c\n");
+		break;
+	case TP_SELFTEST_CMD_XIAOMI_OPEN:
+		NVT_LOG("touch selftest command: open\n");
+		break;
+	case TP_SELFTEST_CMD_XIAOMI_SHORT:
+		NVT_LOG("touch selftest command: short\n");
+		break;
+	default:
+		NVT_LOG("touch selftest command: unknow\n");
+		NVT_LOG("--\n");
+		return 0;//Unknow
+	}
+	if (mutex_lock_interruptible(&ts->lock)) {
+				return -ERESTARTSYS;
+	}
+	nvt_esd_check_enable(false);
+	//---Download MP FW---
+	ret = nvt_update_firmware(nvt_tp_mp_name);
+	if (nvt_get_fw_info()) {
+		mutex_unlock(&ts->lock);
+
+
+
+
+
+
+
+		NVT_ERR("get fw info failed!\n");
+		return -EAGAIN;
+	}
+	fw_ver = ts->fw_ver;
+	/* Parsing criteria from dts */
+	if(of_property_read_bool(np, "novatek,mp-support-dt")) {
+		/*
+		 * Parsing Criteria by Novatek PID
+		 * The string rule is "novatek-mp-criteria-<nvt_pid>"
+		 * nvt_pid is 2 bytes (show hex).
+		 *
+		 * Ex. nvt_pid = 500A
+		 *     mpcriteria = "novatek-mp-criteria-500A"
+		 */
+		//	snprintf(mpcriteria, PAGE_SIZE, "novatek-mp-criteria-%04X", ts->nvt_pid);
+		snprintf(mpcriteria, sizeof(mpcriteria), "novatek-mp-criteria-%04X", ts->nvt_pid);
+		if (nvt_mp_parse_dt(np, mpcriteria)) {
+			//---Download Normal FW---
+			nvt_update_firmware(nvt_tp_fw_name);
+			mutex_unlock(&ts->lock);
+			NVT_ERR("mp parse device tree failed!\n");
+			return -EINVAL;
+		}
+	} else {
+		NVT_LOG("Not found novatek,mp-support-dt, use default setting\n");
+		//---Print Test Criteria---
+		nvt_print_criteria();
+	}
+	if (nvt_switch_FreqHopEnDis(FREQ_HOP_DISABLE)) {
+		mutex_unlock(&ts->lock);
+		NVT_ERR("switch frequency hopping disable failed!\n");
+		return -EAGAIN;
+	}
+	if (nvt_check_fw_reset_state(RESET_STATE_NORMAL_RUN)) {
+		mutex_unlock(&ts->lock);
+		NVT_ERR("check fw reset state failed!\n");
+		return -EAGAIN;
+	}
+	msleep(100);
+	//---Enter Test Mode---
+	if (nvt_clear_fw_status()) {
+		mutex_unlock(&ts->lock);
+
+		NVT_ERR("clear fw status failed!\n");
+		return -EAGAIN;
+	}
+	nvt_change_mode(MP_MODE_CC);
+	if (nvt_check_fw_status()) {
+		mutex_unlock(&ts->lock);
+
+		NVT_ERR("check fw status failed!\n");
+		return -EAGAIN;
+	}
+	//---FW Rawdata Test---
+	if (nvt_read_baseline(RawData_FW_Rawdata) != 0) {
+		TestResult_FWMutual = 1;
+	} else {
+		TestResult_FWMutual = RawDataTest_SinglePoint_Sub(RawData_FW_Rawdata, RecordResult_FW_Rawdata, X_Channel, Y_Channel,
+				PS_Config_Lmt_FW_Rawdata_P, PS_Config_Lmt_FW_Rawdata_N);
+	}
+	if (nvt_read_CC(RawData_FW_CC) != 0) {
+		TestResult_FW_CC = 1;
+	} else {
+		TestResult_FW_CC = RawDataTest_SinglePoint_Sub(RawData_FW_CC, RecordResult_FW_CC, X_Channel, Y_Channel,
+				PS_Config_Lmt_FW_CC_P, PS_Config_Lmt_FW_CC_N);
+	}
+	if ((TestResult_FWMutual == 1) || (TestResult_FW_CC == 1)) {
+		TestResult_FW_Rawdata = 1;
+	} else {
+		if ((TestResult_FWMutual == -1) || (TestResult_FW_CC == -1))
+			TestResult_FW_Rawdata = -1;
+		else
+			TestResult_FW_Rawdata = 0;
+	}
+	//---Leave Test Mode---
+	nvt_change_mode(NORMAL_MODE);
+	//---Noise Test---
+	if (nvt_read_fw_noise(RawData_Diff) != 0) {
+		TestResult_Noise = 1;	// 1: ERROR
+		TestResult_FW_DiffMax = 1;
+		TestResult_FW_DiffMin = 1;
+	} else {
+		TestResult_FW_DiffMax = RawDataTest_SinglePoint_Sub(RawData_Diff_Max, RecordResult_FW_DiffMax, X_Channel, Y_Channel,
+				PS_Config_Lmt_FW_Diff_P, PS_Config_Lmt_FW_Diff_N);
+		TestResult_FW_DiffMin = RawDataTest_SinglePoint_Sub(RawData_Diff_Min, RecordResult_FW_DiffMin, X_Channel, Y_Channel,
+				PS_Config_Lmt_FW_Diff_P, PS_Config_Lmt_FW_Diff_N);
+		if ((TestResult_FW_DiffMax == -1) || (TestResult_FW_DiffMin == -1))
+			TestResult_Noise = -1;
+		else
+			TestResult_Noise = 0;
+	}
+	//--Short Test---
+	if (nvt_read_fw_short(RawData_Short) != 0) {
+		TestResult_Short = 1; // 1:ERROR
+		xiaomi_touch_mievent_report_int(TOUCH_EVENT_SHORTTEST_FAIL, 0, "TpShortTestFail", "novatek", -1);
+	} else {
+		/*---Self Test Check --- // 0:PASS, -1:FAIL*/
+		TestResult_Short = RawDataTest_SinglePoint_Sub(RawData_Short, RecordResult_Short, X_Channel, Y_Channel,
+				PS_Config_Lmt_Short_Rawdata_P, PS_Config_Lmt_Short_Rawdata_N);
+	}
+	//---Open Test---
+	if (nvt_read_fw_open(RawData_Open) != 0) {
+		TestResult_Open = 1;    // 1:ERROR
+		xiaomi_touch_mievent_report_int(TOUCH_EVENT_OPENTEST_FAIL, 0, "TpOpenTestFail", "novatek", -1);
+	} else {
+		/*---Self Test Check --- // 0:PASS, -1:FAIL*/
+		TestResult_Open = RawDataTest_SinglePoint_Sub(RawData_Open, RecordResult_Open, X_Channel, Y_Channel,
+				PS_Config_Lmt_Open_Rawdata_P, PS_Config_Lmt_Open_Rawdata_N);
+	}
+	//---Download Normal FW---
+	nvt_update_firmware(nvt_tp_fw_name);
+	mutex_unlock(&ts->lock);
+	//Short Test Result
+	print_selftest_result_on_log(TestResult_Short, RecordResult_Short, RawData_Short, X_Channel, Y_Channel);
+	//Open Test Result
+	print_selftest_result_on_log(TestResult_Open, RecordResult_Open, RawData_Open, X_Channel, Y_Channel);
+	//FW Rawdata Test Result
+	if ((TestResult_FW_Rawdata == 0) || (TestResult_FW_Rawdata == 1)) {
+		print_selftest_result_on_log(TestResult_FWMutual, RecordResult_FW_Rawdata, RawData_FW_Rawdata, X_Channel, Y_Channel);
+	} else { // TestResult_FW_Rawdata is -1
+		if (TestResult_FWMutual == -1) { //FW Mutual
+			print_selftest_result_on_log(TestResult_FWMutual, RecordResult_FW_Rawdata, RawData_FW_Rawdata, X_Channel, Y_Channel);
+		}
+		if (TestResult_FW_CC == -1) { //FW CC
+			print_selftest_result_on_log(TestResult_FW_CC, RecordResult_FW_CC, RawData_FW_CC, X_Channel, Y_Channel);
+		}
+	}
+	//Noise Test Result
+	if ((TestResult_Noise == 0) || (TestResult_Noise == 1)) {
+		print_selftest_result_on_log(TestResult_FW_DiffMax, RecordResult_FW_DiffMax, RawData_Diff_Max, X_Channel, Y_Channel);
+	} else { // TestResult_Noise is -1
+		if (TestResult_FW_DiffMax == -1) { //FW Diff Max
+			print_selftest_result_on_log(TestResult_FW_DiffMax, RecordResult_FW_DiffMax, RawData_Diff_Max, X_Channel, Y_Channel);
+		}
+		if (TestResult_FW_DiffMin == -1) { //FW Diff Min
+			print_selftest_result_on_log(TestResult_FW_DiffMin, RecordResult_FW_DiffMin, RawData_Diff_Min, X_Channel, Y_Channel);
+		}
+	}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+	NVT_LOG("--\n");
+	if (!TestResult_Short && !TestResult_Open && !TestResult_FW_Rawdata && !TestResult_Noise)
+		return 2;//PASS
+	else
+		return 1;//FAIL
+}
+
+
+static int32_t c_show_selftest_fail(struct seq_file *m, void *v)
+{
+	NVT_LOG("++\n");
+
+	nvt_mp_seq_printf(m, "Selftest FAIL!\n\n");
+	nvt_mp_seq_printf(m, "FW Version: %d, NVT PID: 0x%04X\n\n", fw_ver, nvt_pid);
+	nvt_mp_test_result_printed = 1;
+
+	NVT_LOG("--\n");
+    return 0;
+}
+
+const struct seq_operations nvt_selftest_fail_seq_ops = {
+	.start  = c_start,
+	.next   = c_next,
+	.stop   = c_stop,
+	.show   = c_show_selftest_fail
+};
+
 /*******************************************************
 Description:
 	Novatek touchscreen /proc/nvt_selftest open function.
@@ -1054,9 +2152,10 @@ return:
 *******************************************************/
 static int32_t nvt_selftest_open(struct inode *inode, struct file *file)
 {
+	int ret = 0;
 	struct device_node *np = ts->client->dev.of_node;
+	unsigned char mpcriteria[32] = {0};	//novatek-mp-criteria-default
 
-	memset(mpcriteria, 0, PAGE_SIZE * sizeof(mpcriteria[0]));
 	TestResult_Short = 0;
 	TestResult_Open = 0;
 	TestResult_FW_Rawdata = 0;
@@ -1065,24 +2164,45 @@ static int32_t nvt_selftest_open(struct inode *inode, struct file *file)
 	TestResult_Noise = 0;
 	TestResult_FW_DiffMax = 0;
 	TestResult_FW_DiffMin = 0;
-
+	if (ts->pen_support) {
+		TestResult_Pen_FW_Raw = 0;
+		TestResult_PenTipX_Raw = 0;
+		TestResult_PenTipY_Raw = 0;
+		TestResult_PenRingX_Raw = 0;
+		TestResult_PenRingY_Raw = 0;
+		TestResult_Pen_Noise = 0;
+		TestResult_PenTipX_DiffMax = 0;
+		TestResult_PenTipX_DiffMin = 0;
+		TestResult_PenTipY_DiffMax = 0;
+		TestResult_PenTipY_DiffMin = 0;
+		TestResult_PenRingX_DiffMax = 0;
+		TestResult_PenRingX_DiffMin = 0;
+		TestResult_PenRingY_DiffMax = 0;
+		TestResult_PenRingY_DiffMin = 0;
+	} /* if (ts->pen_support) */
 	NVT_LOG("++\n");
 
 	if (mutex_lock_interruptible(&ts->lock)) {
 		return -ERESTARTSYS;
 	}
 
-#if NVT_TOUCH_ESD_PROTECT
+
+
 	nvt_esd_check_enable(false);
-#endif /* #if NVT_TOUCH_ESD_PROTECT */
+	//---Download MP FW---
+	ret = nvt_update_firmware(nvt_tp_mp_name);
+	if (ret < 0) {
+		NVT_ERR("update mp firmware failed!\n");
+		goto failed_out;
+	}
 
 	if (nvt_get_fw_info()) {
-		mutex_unlock(&ts->lock);
 		NVT_ERR("get fw info failed!\n");
-		return -EAGAIN;
+		goto failed_out;
 	}
 
 	fw_ver = ts->fw_ver;
+	nvt_pid = ts->nvt_pid;
 
 	/* Parsing criteria from dts */
 	if(of_property_read_bool(np, "novatek,mp-support-dt")) {
@@ -1094,9 +2214,11 @@ static int32_t nvt_selftest_open(struct inode *inode, struct file *file)
 		 * Ex. nvt_pid = 500A
 		 *     mpcriteria = "novatek-mp-criteria-500A"
 		 */
-		snprintf(mpcriteria, PAGE_SIZE, "novatek-mp-criteria-%04X", ts->nvt_pid);
+		snprintf(mpcriteria, sizeof(mpcriteria), "novatek-mp-criteria-%04X", ts->nvt_pid);
 
 		if (nvt_mp_parse_dt(np, mpcriteria)) {
+			//---Download Normal FW---
+			nvt_update_firmware(nvt_tp_fw_name);
 			mutex_unlock(&ts->lock);
 			NVT_ERR("mp parse device tree failed!\n");
 			return -EINVAL;
@@ -1107,57 +2229,79 @@ static int32_t nvt_selftest_open(struct inode *inode, struct file *file)
 		nvt_print_criteria();
 	}
 
+	if (nvt_check_fw_reset_state(RESET_STATE_NORMAL_RUN)) {
+		NVT_ERR("check fw reset state failed!\n");
+		goto failed_out;
+	}
+
 	if (nvt_switch_FreqHopEnDis(FREQ_HOP_DISABLE)) {
-		mutex_unlock(&ts->lock);
 		NVT_ERR("switch frequency hopping disable failed!\n");
-		return -EAGAIN;
+		goto failed_out;
 	}
 
 	if (nvt_check_fw_reset_state(RESET_STATE_NORMAL_RUN)) {
-		mutex_unlock(&ts->lock);
 		NVT_ERR("check fw reset state failed!\n");
-		return -EAGAIN;
+		goto failed_out;
 	}
 
 	msleep(100);
 
 	//---Enter Test Mode---
 	if (nvt_clear_fw_status()) {
-		mutex_unlock(&ts->lock);
 		NVT_ERR("clear fw status failed!\n");
-		return -EAGAIN;
+		goto failed_out;
 	}
 
 	nvt_change_mode(MP_MODE_CC);
 
 	if (nvt_check_fw_status()) {
-		mutex_unlock(&ts->lock);
 		NVT_ERR("check fw status failed!\n");
-		return -EAGAIN;
+		goto failed_out;
 	}
 
 	//---FW Rawdata Test---
-	if (nvt_read_baseline(RawData_FWMutual) != 0) {
-		TestResult_FWMutual = 1;
+	if (nvt_read_baseline(RawData_FW_Rawdata) != 0) {
+		TestResult_FW_Rawdata = 1;
+		goto failed_out;
 	} else {
-		TestResult_FWMutual = RawDataTest_SinglePoint_Sub(RawData_FWMutual, RecordResult_FWMutual, X_Channel, Y_Channel,
-						PS_Config_Lmt_FW_Rawdata_P, PS_Config_Lmt_FW_Rawdata_N);
-	}
-	if (nvt_read_CC(RawData_FW_CC) != 0) {
-		TestResult_FW_CC = 1;
-	} else {
-		TestResult_FW_CC = RawDataTest_SinglePoint_Sub(RawData_FW_CC, RecordResult_FW_CC, X_Channel, Y_Channel,
-						PS_Config_Lmt_FW_CC_P, PS_Config_Lmt_FW_CC_N);
+		TestResult_FW_Rawdata = RawDataTest_SinglePoint_Sub(RawData_FW_Rawdata, RecordResult_FW_Rawdata, X_Channel, Y_Channel,
+												PS_Config_Lmt_FW_Rawdata_P, PS_Config_Lmt_FW_Rawdata_N);
 	}
 
-	if ((TestResult_FWMutual == 1) || (TestResult_FW_CC == 1)) {
-		TestResult_FW_Rawdata = 1;
+	if (nvt_read_CC(RawData_FW_CC) != 0) {
+		TestResult_FW_CC = 1;
+		goto failed_out;
 	} else {
-		if ((TestResult_FWMutual == -1) || (TestResult_FW_CC == -1))
-			TestResult_FW_Rawdata = -1;
-		else
-			TestResult_FW_Rawdata = 0;
+		TestResult_FW_CC = RawDataTest_SinglePoint_Sub(RawData_FW_CC, RecordResult_FW_CC, X_Channel, Y_Channel,
+											PS_Config_Lmt_FW_CC_P, PS_Config_Lmt_FW_CC_N);
 	}
+
+	if ((TestResult_FWMutual == -1) || (TestResult_FW_CC == -1))
+		TestResult_FW_Rawdata = -1;
+	else
+		TestResult_FW_Rawdata = 0;
+
+	if (ts->pen_support) {
+		//---Pen FW Rawdata Test---
+		if (nvt_read_pen_baseline() != 0) {
+			TestResult_Pen_FW_Raw = 1;
+			goto failed_out;
+		} else {
+			TestResult_PenTipX_Raw = RawDataTest_SinglePoint_Sub(RawData_PenTipX_Raw, RecordResult_PenTipX_Raw, ts->x_num, ts->y_gang_num,
+											PS_Config_Lmt_PenTipX_FW_Raw_P, PS_Config_Lmt_PenTipX_FW_Raw_N);
+			TestResult_PenTipY_Raw = RawDataTest_SinglePoint_Sub(RawData_PenTipY_Raw, RecordResult_PenTipY_Raw, ts->x_gang_num, ts->y_num,
+											PS_Config_Lmt_PenTipY_FW_Raw_P, PS_Config_Lmt_PenTipY_FW_Raw_N);
+			TestResult_PenRingX_Raw = RawDataTest_SinglePoint_Sub(RawData_PenRingX_Raw, RecordResult_PenRingX_Raw, ts->x_num, ts->y_gang_num,
+											PS_Config_Lmt_PenRingX_FW_Raw_P, PS_Config_Lmt_PenRingX_FW_Raw_N);
+			TestResult_PenRingY_Raw = RawDataTest_SinglePoint_Sub(RawData_PenRingY_Raw, RecordResult_PenRingY_Raw, ts->x_gang_num, ts->y_num,
+											PS_Config_Lmt_PenRingY_FW_Raw_P, PS_Config_Lmt_PenRingY_FW_Raw_N);
+
+			if ((TestResult_PenTipX_Raw == -1) || (TestResult_PenTipY_Raw == -1) || (TestResult_PenRingX_Raw == -1) || (TestResult_PenRingY_Raw == -1))
+				TestResult_Pen_FW_Raw = -1;
+			else
+				TestResult_Pen_FW_Raw = 0;
+		}
+	} /* if (ts->pen_support) */
 
 	//---Leave Test Mode---
 	nvt_change_mode(NORMAL_MODE);
@@ -1167,47 +2311,105 @@ static int32_t nvt_selftest_open(struct inode *inode, struct file *file)
 		TestResult_Noise = 1;	// 1: ERROR
 		TestResult_FW_DiffMax = 1;
 		TestResult_FW_DiffMin = 1;
+		if (ts->pen_support) {
+			TestResult_Pen_Noise = 1;
+			TestResult_PenTipX_DiffMax = 1;
+			TestResult_PenTipX_DiffMin = 1;
+			TestResult_PenTipY_DiffMax = 1;
+			TestResult_PenTipY_DiffMin = 1;
+			TestResult_PenRingX_DiffMax = 1;
+			TestResult_PenRingX_DiffMin = 1;
+			TestResult_PenRingY_DiffMax = 1;
+			TestResult_PenRingY_DiffMin = 1;
+		} /* if (ts->pen_support) */
+		goto failed_out;
 	} else {
 		TestResult_FW_DiffMax = RawDataTest_SinglePoint_Sub(RawData_Diff_Max, RecordResult_FW_DiffMax, X_Channel, Y_Channel,
-						PS_Config_Lmt_FW_Diff_P, PS_Config_Lmt_FW_Diff_N);
+											PS_Config_Lmt_FW_Diff_P, PS_Config_Lmt_FW_Diff_N);
 
 		TestResult_FW_DiffMin = RawDataTest_SinglePoint_Sub(RawData_Diff_Min, RecordResult_FW_DiffMin, X_Channel, Y_Channel,
-						PS_Config_Lmt_FW_Diff_P, PS_Config_Lmt_FW_Diff_N);
+											PS_Config_Lmt_FW_Diff_P, PS_Config_Lmt_FW_Diff_N);
 
 		if ((TestResult_FW_DiffMax == -1) || (TestResult_FW_DiffMin == -1))
 			TestResult_Noise = -1;
 		else
 			TestResult_Noise = 0;
+
+		if (ts->pen_support) {
+			TestResult_PenTipX_DiffMax = RawDataTest_SinglePoint_Sub(RawData_PenTipX_DiffMax, RecordResult_PenTipX_DiffMax, ts->x_num, ts->y_gang_num,
+											PS_Config_Lmt_PenTipX_FW_Diff_P, PS_Config_Lmt_PenTipX_FW_Diff_N);
+
+			TestResult_PenTipX_DiffMin = RawDataTest_SinglePoint_Sub(RawData_PenTipX_DiffMin, RecordResult_PenTipX_DiffMin, ts->x_num, ts->y_gang_num,
+											PS_Config_Lmt_PenTipX_FW_Diff_P, PS_Config_Lmt_PenTipX_FW_Diff_N);
+
+			TestResult_PenTipY_DiffMax = RawDataTest_SinglePoint_Sub(RawData_PenTipY_DiffMax, RecordResult_PenTipY_DiffMax, ts->x_gang_num, ts->y_num,
+											PS_Config_Lmt_PenTipY_FW_Diff_P, PS_Config_Lmt_PenTipY_FW_Diff_N);
+
+			TestResult_PenTipY_DiffMin = RawDataTest_SinglePoint_Sub(RawData_PenTipY_DiffMin, RecordResult_PenTipY_DiffMin, ts->x_gang_num, ts->y_num,
+											PS_Config_Lmt_PenTipY_FW_Diff_P, PS_Config_Lmt_PenTipY_FW_Diff_N);
+
+			TestResult_PenRingX_DiffMax = RawDataTest_SinglePoint_Sub(RawData_PenRingX_DiffMax, RecordResult_PenRingX_DiffMax, ts->x_num, ts->y_gang_num,
+											PS_Config_Lmt_PenRingX_FW_Diff_P, PS_Config_Lmt_PenRingX_FW_Diff_N);
+
+			TestResult_PenRingX_DiffMin = RawDataTest_SinglePoint_Sub(RawData_PenRingX_DiffMin, RecordResult_PenRingX_DiffMin, ts->x_num, ts->y_gang_num,
+											PS_Config_Lmt_PenRingX_FW_Diff_P, PS_Config_Lmt_PenRingX_FW_Diff_N);
+
+			TestResult_PenRingY_DiffMax = RawDataTest_SinglePoint_Sub(RawData_PenRingY_DiffMax, RecordResult_PenRingY_DiffMax, ts->x_gang_num, ts->y_num,
+											PS_Config_Lmt_PenRingY_FW_Diff_P, PS_Config_Lmt_PenRingY_FW_Diff_N);
+
+			TestResult_PenRingY_DiffMin = RawDataTest_SinglePoint_Sub(RawData_PenRingY_DiffMin, RecordResult_PenRingY_DiffMin, ts->x_gang_num, ts->y_num,
+											PS_Config_Lmt_PenRingY_FW_Diff_P, PS_Config_Lmt_PenRingY_FW_Diff_N);
+
+			if ((TestResult_PenTipX_DiffMax == -1) || (TestResult_PenTipX_DiffMin == -1) || (TestResult_PenTipY_DiffMax == -1) || (TestResult_PenTipY_DiffMin == -1) ||
+				(TestResult_PenRingX_DiffMax == -1) || (TestResult_PenRingX_DiffMin == -1) || (TestResult_PenRingY_DiffMax == -1) || (TestResult_PenRingY_DiffMin == -1))
+				TestResult_Pen_Noise = -1;
+			else
+				TestResult_Pen_Noise = 0;
+		} /* if (ts->pen_support) */
 	}
 
 	//--Short Test---
 	if (nvt_read_fw_short(RawData_Short) != 0) {
 		TestResult_Short = 1; // 1:ERROR
+		goto failed_out;
 	} else {
 		//---Self Test Check --- // 0:PASS, -1:FAIL
 		TestResult_Short = RawDataTest_SinglePoint_Sub(RawData_Short, RecordResult_Short, X_Channel, Y_Channel,
-						PS_Config_Lmt_Short_Rawdata_P, PS_Config_Lmt_Short_Rawdata_N);
+										PS_Config_Lmt_Short_Rawdata_P, PS_Config_Lmt_Short_Rawdata_N);
 	}
 
 	//---Open Test---
 	if (nvt_read_fw_open(RawData_Open) != 0) {
 		TestResult_Open = 1;    // 1:ERROR
+		goto failed_out;
 	} else {
 		//---Self Test Check --- // 0:PASS, -1:FAIL
 		TestResult_Open = RawDataTest_SinglePoint_Sub(RawData_Open, RecordResult_Open, X_Channel, Y_Channel,
-						PS_Config_Lmt_Open_Rawdata_P, PS_Config_Lmt_Open_Rawdata_N);
+											PS_Config_Lmt_Open_Rawdata_P, PS_Config_Lmt_Open_Rawdata_N);
 	}
 
-	//---Reset IC---
-	nvt_bootloader_reset();
+	//---Download Normal FW---
+	nvt_update_firmware(nvt_tp_fw_name);
 
 	mutex_unlock(&ts->lock);
+
+
+
+
+
 
 	NVT_LOG("--\n");
 
 	nvt_mp_test_result_printed = 0;
-
 	return seq_open(file, &nvt_selftest_seq_ops);
+
+failed_out:
+	nvt_read_fw_history_all();
+
+	mutex_unlock(&ts->lock);
+
+	nvt_mp_test_result_printed = 0;
+	return seq_open(file, &nvt_selftest_fail_seq_ops);
 }
 
 static const struct proc_ops nvt_selftest_fops = {
@@ -1217,7 +2419,6 @@ static const struct proc_ops nvt_selftest_fops = {
 	.proc_release = seq_release,
 };
 
-#ifdef CONFIG_OF
 /*******************************************************
 Description:
 	Novatek touchscreen parse AIN setting for array type.
@@ -1229,8 +2430,19 @@ int32_t nvt_mp_parse_ain(struct device_node *np, const char *name, uint8_t *arra
 {
 	struct property *data;
 	int32_t len, ret;
-	int32_t tmp[40];
+	int32_t tmp[64];
 	int32_t i;
+
+
+
+
+
+
+
+
+
+
+
 
 	data = of_find_property(np, name, &len);
 	len /= sizeof(u32);
@@ -1290,14 +2502,12 @@ return:
 	n.a.
 *******************************************************/
 int32_t nvt_mp_parse_array(struct device_node *np, const char *name, int32_t *array,
-		int32_t size)
+		int32_t x_ch, int32_t y_ch)
 {
 	struct property *data;
-	int32_t len, ret;
-#if NVT_DEBUG
-	int32_t j = 0;
-#endif
+	int32_t len, ret, size;
 
+	size = x_ch * y_ch + Key_Channel;
 	data = of_find_property(np, name, &len);
 	len /= sizeof(u32);
 	if ((!data) || (!len) || (len < size)) {
@@ -1313,14 +2523,50 @@ int32_t nvt_mp_parse_array(struct device_node *np, const char *name, int32_t *ar
 
 #if NVT_DEBUG
 		NVT_LOG("%s =\n", name);
-		for (j = 0; j < Y_Channel; j++) {
-			nvt_print_data_log_in_one_line(array + j * X_Channel, X_Channel);
+		nvt_print_data_array(array, x_ch, y_ch);
+#endif
+	}
+
+	return 0;
+}
+
+/*******************************************************
+Description:
+	Novatek touchscreen parse criterion for pen array type.
+
+return:
+	n.a.
+*******************************************************/
+int32_t nvt_mp_parse_pen_array(struct device_node *np, const char *name, int32_t *array,
+		uint32_t x_num, uint32_t y_num)
+{
+	struct property *data;
+	int32_t len, ret;
+#if NVT_DEBUG
+	int32_t j = 0;
+#endif
+	uint32_t size;
+
+	size = x_num * y_num;
+	data = of_find_property(np, name, &len);
+	len /= sizeof(u32);
+	if ((!data) || (!len) || (len < size)) {
+		NVT_ERR("error find %s. len=%d\n", name, len);
+		return -1;
+	} else {
+		NVT_LOG("%s. len=%d\n", name, len);
+		ret = of_property_read_u32_array(np, name, array, len);
+		if (ret) {
+			NVT_ERR("error reading %s. ret=%d\n", name, ret);
+			return -1;
+		}
+
+#if NVT_DEBUG
+		NVT_LOG("%s =\n", name);
+		for (j = 0; j < y_num; j++) {
+			nvt_print_data_log_in_one_line(array + j * x_num, x_num);
 			printk("\n");
 		}
-#if TOUCH_KEY_NUM > 0
-		nvt_print_data_log_in_one_line(array + Y_Channel * X_Channel, Key_Channel);
-		printk("\n");
-#endif
 #endif
 	}
 
@@ -1362,10 +2608,6 @@ int32_t nvt_mp_parse_dt(struct device_node *root, const char *node_compatible)
 	if (nvt_mp_parse_u32(np, "IC_Y_CFG_SIZE", &IC_Y_CFG_SIZE))
 		return -1;
 
-#if TOUCH_KEY_NUM > 0
-	if (nvt_mp_parse_u32(np, "IC_KEY_CFG_SIZE", &IC_KEY_CFG_SIZE))
-		return -1;
-#endif
 
 	if (nvt_mp_parse_u32(np, "X_Channel", &X_Channel))
 		return -1;
@@ -1379,65 +2621,135 @@ int32_t nvt_mp_parse_dt(struct device_node *root, const char *node_compatible)
 	if (nvt_mp_parse_ain(np, "AIN_Y", AIN_Y, IC_Y_CFG_SIZE))
 		return -1;
 
-#if TOUCH_KEY_NUM > 0
-	if (nvt_mp_parse_ain(np, "AIN_KEY", AIN_KEY, IC_KEY_CFG_SIZE))
-		return -1;
-#endif
 
 	/* MP Criteria */
 	if (nvt_mp_parse_array(np, "PS_Config_Lmt_Short_Rawdata_P", PS_Config_Lmt_Short_Rawdata_P,
-			X_Channel * Y_Channel + Key_Channel))
+			X_Channel, Y_Channel))
 		return -1;
 
 	if (nvt_mp_parse_array(np, "PS_Config_Lmt_Short_Rawdata_N", PS_Config_Lmt_Short_Rawdata_N,
-			X_Channel * Y_Channel + Key_Channel))
+			X_Channel, Y_Channel))
 		return -1;
 
 	if (nvt_mp_parse_array(np, "PS_Config_Lmt_Open_Rawdata_P", PS_Config_Lmt_Open_Rawdata_P,
-			X_Channel * Y_Channel + Key_Channel))
+			X_Channel, Y_Channel))
 		return -1;
 
 	if (nvt_mp_parse_array(np, "PS_Config_Lmt_Open_Rawdata_N", PS_Config_Lmt_Open_Rawdata_N,
-			X_Channel * Y_Channel + Key_Channel))
+			X_Channel, Y_Channel))
 		return -1;
 
 	if (nvt_mp_parse_array(np, "PS_Config_Lmt_FW_Rawdata_P", PS_Config_Lmt_FW_Rawdata_P,
-			X_Channel * Y_Channel + Key_Channel))
+			X_Channel, Y_Channel))
 		return -1;
 
 	if (nvt_mp_parse_array(np, "PS_Config_Lmt_FW_Rawdata_N", PS_Config_Lmt_FW_Rawdata_N,
-			X_Channel * Y_Channel + Key_Channel))
+			X_Channel, Y_Channel))
 		return -1;
 
 	if (nvt_mp_parse_array(np, "PS_Config_Lmt_FW_CC_P", PS_Config_Lmt_FW_CC_P,
-			X_Channel * Y_Channel + Key_Channel))
+			X_Channel, Y_Channel))
 		return -1;
 
 	if (nvt_mp_parse_array(np, "PS_Config_Lmt_FW_CC_N", PS_Config_Lmt_FW_CC_N,
-			X_Channel * Y_Channel + Key_Channel))
+			X_Channel, Y_Channel))
 		return -1;
 
 	if (nvt_mp_parse_array(np, "PS_Config_Lmt_FW_Diff_P", PS_Config_Lmt_FW_Diff_P,
-			X_Channel * Y_Channel + Key_Channel))
+			X_Channel, Y_Channel))
 		return -1;
 
 	if (nvt_mp_parse_array(np, "PS_Config_Lmt_FW_Diff_N", PS_Config_Lmt_FW_Diff_N,
-			X_Channel * Y_Channel + Key_Channel))
+			X_Channel, Y_Channel))
 		return -1;
+
+	if (ts->pen_support) {
+		if (nvt_mp_parse_pen_array(np, "PS_Config_Lmt_PenTipX_FW_Raw_P", PS_Config_Lmt_PenTipX_FW_Raw_P,
+				ts->x_num, ts->y_gang_num))
+			return -1;
+
+		if (nvt_mp_parse_pen_array(np, "PS_Config_Lmt_PenTipX_FW_Raw_N", PS_Config_Lmt_PenTipX_FW_Raw_N,
+				ts->x_num, ts->y_gang_num))
+			return -1;
+
+		if (nvt_mp_parse_pen_array(np, "PS_Config_Lmt_PenTipY_FW_Raw_P", PS_Config_Lmt_PenTipY_FW_Raw_P,
+				ts->x_gang_num, ts->y_num))
+			return -1;
+
+		if (nvt_mp_parse_pen_array(np, "PS_Config_Lmt_PenTipY_FW_Raw_N", PS_Config_Lmt_PenTipY_FW_Raw_N,
+				ts->x_gang_num, ts->y_num))
+			return -1;
+
+		if (nvt_mp_parse_pen_array(np, "PS_Config_Lmt_PenRingX_FW_Raw_P", PS_Config_Lmt_PenRingX_FW_Raw_P,
+				ts->x_num, ts->y_gang_num))
+			return -1;
+
+		if (nvt_mp_parse_pen_array(np, "PS_Config_Lmt_PenRingX_FW_Raw_N", PS_Config_Lmt_PenRingX_FW_Raw_N,
+				ts->x_num, ts->y_gang_num))
+			return -1;
+
+		if (nvt_mp_parse_pen_array(np, "PS_Config_Lmt_PenRingY_FW_Raw_P", PS_Config_Lmt_PenRingY_FW_Raw_P,
+				ts->x_gang_num, ts->y_num))
+			return -1;
+
+		if (nvt_mp_parse_pen_array(np, "PS_Config_Lmt_PenRingY_FW_Raw_N", PS_Config_Lmt_PenRingY_FW_Raw_N,
+				ts->x_gang_num, ts->y_num))
+			return -1;
+
+		if (nvt_mp_parse_pen_array(np, "PS_Config_Lmt_PenTipX_FW_Diff_P", PS_Config_Lmt_PenTipX_FW_Diff_P,
+				ts->x_num, ts->y_gang_num))
+			return -1;
+
+		if (nvt_mp_parse_pen_array(np, "PS_Config_Lmt_PenTipX_FW_Diff_N", PS_Config_Lmt_PenTipX_FW_Diff_N,
+				ts->x_num, ts->y_gang_num))
+			return -1;
+
+		if (nvt_mp_parse_pen_array(np, "PS_Config_Lmt_PenTipY_FW_Diff_P", PS_Config_Lmt_PenTipY_FW_Diff_P,
+				ts->x_gang_num, ts->y_num))
+			return -1;
+
+		if (nvt_mp_parse_pen_array(np, "PS_Config_Lmt_PenTipY_FW_Diff_N", PS_Config_Lmt_PenTipY_FW_Diff_N,
+				ts->x_gang_num, ts->y_num))
+			return -1;
+
+		if (nvt_mp_parse_pen_array(np, "PS_Config_Lmt_PenRingX_FW_Diff_P", PS_Config_Lmt_PenRingX_FW_Diff_P,
+				ts->x_num, ts->y_gang_num))
+			return -1;
+
+		if (nvt_mp_parse_pen_array(np, "PS_Config_Lmt_PenRingX_FW_Diff_N", PS_Config_Lmt_PenRingX_FW_Diff_N,
+				ts->x_num, ts->y_gang_num))
+			return -1;
+
+		if (nvt_mp_parse_pen_array(np, "PS_Config_Lmt_PenRingY_FW_Diff_P", PS_Config_Lmt_PenRingY_FW_Diff_P,
+				ts->x_gang_num, ts->y_num))
+			return -1;
+
+		if (nvt_mp_parse_pen_array(np, "PS_Config_Lmt_PenRingY_FW_Diff_N", PS_Config_Lmt_PenRingY_FW_Diff_N,
+				ts->x_gang_num, ts->y_num))
+			return -1;
+	} /* if (ts->pen_support) */
 
 	if (nvt_mp_parse_u32(np, "PS_Config_Diff_Test_Frame", &PS_Config_Diff_Test_Frame))
 		return -1;
+
+
+
+
+
+
+
+
 
 	NVT_LOG("Parse mp criteria done!\n");
 
 	return 0;
 }
-#endif /* #ifdef CONFIG_OF */
 
 /*******************************************************
 Description:
 	Novatek touchscreen MP function proc. file node
 	initial function.
+
 
 return:
 	Executive outcomes. 0---succeed. -1---failed.
@@ -1478,4 +2790,3 @@ void nvt_mp_proc_deinit(void)
 		NVT_LOG("Removed /proc/%s\n", "nvt_selftest");
 	}
 }
-#endif /* #if NVT_TOUCH_MP */

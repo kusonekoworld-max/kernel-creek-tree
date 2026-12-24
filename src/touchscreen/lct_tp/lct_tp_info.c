@@ -60,7 +60,7 @@ typedef struct lct_tp_lockdown{
  * GLOBAL VARIABLE DEFINITIONS
  ****************************************************************************************
  */
-static lct_tp_t *lct_tp_p = NULL;
+static lct_tp_t *lct_tp_p_i = NULL;
 static lct_tp_lockdown_t *lct_tp_p_ld = NULL;
 
 /*
@@ -77,94 +77,27 @@ static const struct proc_ops lct_proc_tp_lockdown_info_fops = {
 	.proc_read	= lct_proc_tp_lockdown_info_read,
 };
 
-int init_lct_tp_info(char *tp_info_buf)
+void set_lct_tp_info_callback(int (*pfun)(const char *))
 {
-	TP_LOGW("init /proc/%s ...\n", TP_INFO_NAME);
-	lct_tp_p = kzalloc(sizeof(lct_tp_t), GFP_KERNEL);
-	if (IS_ERR_OR_NULL(lct_tp_p)){
-		TP_LOGE("kzalloc() request memory failed!\n");
-		return -ENOMEM;
-	}
-
-	if (NULL != tp_info_buf)
-		strcpy(lct_tp_p->tp_info_buf, tp_info_buf);
-
-	lct_tp_p->proc_entry_tp_info = proc_create_data(TP_INFO_NAME, 0444, NULL, &lct_proc_tp_info_fops, NULL);
-	if (IS_ERR_OR_NULL(lct_tp_p->proc_entry_tp_info)) {
-		TP_LOGE("add /proc/%s error\n", TP_INFO_NAME);
-		kfree(lct_tp_p);
-		return -1;
-	}
-
-	TP_LOGW("done\n");
-
-	return 0;
+	if (NULL != lct_tp_p_i)
+		lct_tp_p_i->pfun_info_cb = pfun;
+	return;
 }
-EXPORT_SYMBOL(init_lct_tp_info);
+EXPORT_SYMBOL(set_lct_tp_info_callback);
 
-int init_lct_tp_lockdown_info(void)
+void set_lct_tp_lockdown_info_callback(int (*pfun)(void))
 {
-	TP_LOGW("init /proc/%s ...\n", TP_LOCKDOWN_INFO_NAME);
-	lct_tp_p_ld = kzalloc(sizeof(lct_tp_lockdown_t), GFP_KERNEL);
-	if (IS_ERR_OR_NULL(lct_tp_p_ld)){
-		TP_LOGE("kzalloc() request memory failed!\n");
-		return -ENOMEM;
-	}
-
-	lct_tp_p_ld->proc_entry_tp_lockdown_info = proc_create_data(TP_LOCKDOWN_INFO_NAME, 0444, NULL, &lct_proc_tp_lockdown_info_fops, NULL);
-	if (IS_ERR_OR_NULL(lct_tp_p_ld->proc_entry_tp_lockdown_info)) {
-		TP_LOGE("add /proc/%s error\n", TP_LOCKDOWN_INFO_NAME);
-		kfree(lct_tp_p_ld);
-		return -1;
-	}
-
-	TP_LOGW("done\n");
-
-	return 0;
+	if (NULL != lct_tp_p_ld)
+		lct_tp_p_ld->pfun_lockdown_cb = pfun;
+	return;
 }
-EXPORT_SYMBOL(init_lct_tp_lockdown_info);
-
-void uninit_lct_tp_info(void)
-{
-	TP_LOGW("uninit /proc/%s ...\n", TP_INFO_NAME);
-
-	if (IS_ERR_OR_NULL(lct_tp_p))
-		return;
-
-	if (lct_tp_p->proc_entry_tp_info != NULL) {
-		remove_proc_entry(TP_INFO_NAME, NULL);
-		lct_tp_p->proc_entry_tp_info = NULL;
-		TP_LOGW("remove /proc/%s\n", TP_INFO_NAME);
-	}
-
-	kfree(lct_tp_p);
-	TP_LOGW("done\n");
-}
-EXPORT_SYMBOL(uninit_lct_tp_info);
-
-void uninit_lct_tp_lockdown_info(void)
-{
-	TP_LOGW("uninit /proc/%s ...\n", TP_LOCKDOWN_INFO_NAME);
-
-	if (IS_ERR_OR_NULL(lct_tp_p_ld))
-		return;
-
-	if (lct_tp_p_ld->proc_entry_tp_lockdown_info != NULL) {
-		remove_proc_entry(TP_LOCKDOWN_INFO_NAME, NULL);
-		lct_tp_p_ld->proc_entry_tp_lockdown_info = NULL;
-		TP_LOGW("remove /proc/%s\n", TP_LOCKDOWN_INFO_NAME);
-	}
-
-	kfree(lct_tp_p_ld);
-	TP_LOGW("done\n");
-}
-EXPORT_SYMBOL(uninit_lct_tp_lockdown_info);
+EXPORT_SYMBOL(set_lct_tp_lockdown_info_callback);
 
 void update_lct_tp_info(char *tp_info_buf)
 {
 	if (NULL != tp_info_buf) {
-		memset(lct_tp_p->tp_info_buf, 0, sizeof(lct_tp_p->tp_info_buf));
-		strcpy(lct_tp_p->tp_info_buf, tp_info_buf);
+		memset(lct_tp_p_i->tp_info_buf, 0, sizeof(lct_tp_p_i->tp_info_buf));
+		strcpy(lct_tp_p_i->tp_info_buf, tp_info_buf);
 	}
 	return;
 }
@@ -180,22 +113,6 @@ void update_lct_tp_lockdown_info(char *tp_lockdown_info_buf)
 }
 EXPORT_SYMBOL(update_lct_tp_lockdown_info);
 
-void set_lct_tp_info_callback(int (*pfun)(const char *))
-{
-	if (NULL != lct_tp_p)
-		lct_tp_p->pfun_info_cb = pfun;
-	return;
-}
-EXPORT_SYMBOL(set_lct_tp_info_callback);
-
-void set_lct_tp_lockdown_info_callback(int (*pfun)(void))
-{
-	if (NULL != lct_tp_p_ld)
-		lct_tp_p_ld->pfun_lockdown_cb = pfun;
-	return;
-}
-EXPORT_SYMBOL(set_lct_tp_lockdown_info_callback);
-
 static ssize_t lct_proc_tp_info_read(struct file *file, char __user *buf, size_t size, loff_t *ppos)
 {
 	int cnt=0;
@@ -204,15 +121,33 @@ static ssize_t lct_proc_tp_info_read(struct file *file, char __user *buf, size_t
 	if (*ppos)
 		return 0;
 
-	if (NULL != lct_tp_p->pfun_info_cb)
-		lct_tp_p->pfun_info_cb(TP_CALLBACK_CMD_INFO);
+	if (NULL != lct_tp_p_i->pfun_info_cb)
+		lct_tp_p_i->pfun_info_cb(TP_CALLBACK_CMD_INFO);
 
 	page = kzalloc(128, GFP_KERNEL);
 
 	/* tp_info_buf is an array inside lct_tp_t and can never be NULL,
 	 * so the old "No touchpad" branch is dropped (stock has no such string).
 	 */
-	cnt = sprintf(page, "%s", (strlen(lct_tp_p->tp_info_buf) ? lct_tp_p->tp_info_buf : "Unknown touchpad"));
+	cnt = sprintf(page, "%s", (strlen(lct_tp_p_i->tp_info_buf) ? lct_tp_p_i->tp_info_buf : "Unknown touchpad"));
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 	cnt = simple_read_from_buffer(buf, size, ppos, page, cnt);
 	if (*ppos != cnt)
@@ -250,7 +185,100 @@ static ssize_t lct_proc_tp_lockdown_info_read(struct file *file, char __user *bu
 	return cnt;
 }
 
-#ifdef LCT_TP_STANDALONE_MODULE
+int init_lct_tp_info(char *tp_info_buf)
+{
+	TP_LOGW("init /proc/%s ...\n", TP_INFO_NAME);
+	lct_tp_p_i = kzalloc(sizeof(lct_tp_t), GFP_KERNEL);
+	if (IS_ERR_OR_NULL(lct_tp_p_i)){
+
+		TP_LOGE("kzalloc() request memory failed!\n");
+		return -ENOMEM;
+	}
+
+	if (NULL != tp_info_buf)
+		strcpy(lct_tp_p_i->tp_info_buf, tp_info_buf);
+
+
+	lct_tp_p_i->proc_entry_tp_info = proc_create_data(TP_INFO_NAME, 0444, NULL, &lct_proc_tp_info_fops, NULL);
+	if (IS_ERR_OR_NULL(lct_tp_p_i->proc_entry_tp_info)) {
+		TP_LOGE("add /proc/%s error\n", TP_INFO_NAME);
+		kfree(lct_tp_p_i);
+		return -1;
+	}
+	TP_LOGW("done\n");
+
+	return 0;
+}
+EXPORT_SYMBOL(init_lct_tp_info);
+
+
+
+
+
+int init_lct_tp_lockdown_info(void)
+{
+	TP_LOGW("init /proc/%s ...\n", TP_LOCKDOWN_INFO_NAME);
+	lct_tp_p_ld = kzalloc(sizeof(lct_tp_lockdown_t), GFP_KERNEL);
+	if (IS_ERR_OR_NULL(lct_tp_p_ld)){
+
+		TP_LOGE("kzalloc() request memory failed!\n");
+		return -ENOMEM;
+	}
+
+
+	lct_tp_p_ld->proc_entry_tp_lockdown_info = proc_create_data(TP_LOCKDOWN_INFO_NAME, 0444, NULL, &lct_proc_tp_lockdown_info_fops, NULL);
+	if (IS_ERR_OR_NULL(lct_tp_p_ld->proc_entry_tp_lockdown_info)) {
+		TP_LOGE("add /proc/%s error\n", TP_LOCKDOWN_INFO_NAME);
+		kfree(lct_tp_p_ld);
+		return -1;
+	}
+	TP_LOGW("done\n");
+
+	return 0;
+}
+EXPORT_SYMBOL(init_lct_tp_lockdown_info);
+
+
+
+
+
+void uninit_lct_tp_info(void)
+{
+	TP_LOGW("uninit /proc/%s ...\n", TP_INFO_NAME);
+
+	if (IS_ERR_OR_NULL(lct_tp_p_i))
+		return;
+
+
+	if (lct_tp_p_i->proc_entry_tp_info != NULL) {
+		remove_proc_entry(TP_INFO_NAME, NULL);
+		lct_tp_p_i->proc_entry_tp_info = NULL;
+		TP_LOGW("remove /proc/%s\n", TP_INFO_NAME);
+	}
+
+	kfree(lct_tp_p_i);
+	TP_LOGW("done\n");
+}
+EXPORT_SYMBOL(uninit_lct_tp_info);
+
+void uninit_lct_tp_lockdown_info(void)
+{
+	TP_LOGW("uninit /proc/%s ...\n", TP_LOCKDOWN_INFO_NAME);
+
+	if (IS_ERR_OR_NULL(lct_tp_p_ld))
+		return;
+
+
+	if (lct_tp_p_ld->proc_entry_tp_lockdown_info != NULL) {
+		remove_proc_entry(TP_LOCKDOWN_INFO_NAME, NULL);
+		lct_tp_p_ld->proc_entry_tp_lockdown_info = NULL;
+		TP_LOGW("remove /proc/%s\n", TP_LOCKDOWN_INFO_NAME);
+	}
+
+	kfree(lct_tp_p_ld);
+	TP_LOGW("done\n");
+}
+EXPORT_SYMBOL(uninit_lct_tp_lockdown_info);
+
 MODULE_DESCRIPTION("Touchpad Information Driver");
 MODULE_LICENSE("GPL");
-#endif

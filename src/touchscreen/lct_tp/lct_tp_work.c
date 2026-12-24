@@ -68,6 +68,12 @@ static const struct proc_ops lct_proc_tp_work_fops = {
 	.proc_write	= lct_proc_tp_work_write,
 };
 
+
+
+
+
+
+
 int init_lct_tp_work(tp_work_cb_t callback)
 {
 	if (NULL == callback) {
@@ -78,6 +84,7 @@ int init_lct_tp_work(tp_work_cb_t callback)
 	TP_LOGW("Initialization tp_work node!\n");
 	lct_tp_p = kzalloc(sizeof(lct_tp_t), GFP_KERNEL);
 	if (IS_ERR_OR_NULL(lct_tp_p)){
+
 		TP_LOGE("kzalloc() request memory failed!\n");
 		return -ENOMEM;
 	}
@@ -93,6 +100,7 @@ int init_lct_tp_work(tp_work_cb_t callback)
 }
 EXPORT_SYMBOL(init_lct_tp_work);
 
+
 void uninit_lct_tp_work(void)
 {
 	TP_LOGW("uninit /proc/%s ...\n", TP_WORK_NAME);
@@ -101,6 +109,7 @@ void uninit_lct_tp_work(void)
 	if (lct_tp_p->proc_entry_tp != NULL) {
 		remove_proc_entry(TP_WORK_NAME, NULL);
 		lct_tp_p->proc_entry_tp = NULL;
+
 		TP_LOGW("remove /proc/%s\n", TP_WORK_NAME);
 	}
 	kfree(lct_tp_p);
@@ -119,6 +128,7 @@ bool get_lct_tp_work_status(void)
 	return lct_tp_p->enable_tp_work_flag;
 }
 EXPORT_SYMBOL(get_lct_tp_work_status);
+
 
 static int lct_creat_proc_tp_entry(void)
 {
@@ -171,12 +181,14 @@ static ssize_t lct_proc_tp_work_write(struct file *file, const char __user *buf,
 	if (sscanf(page, "%u", &input) != 1)
 		return -EINVAL;
 
+
 	if (input > 0) {
 		if (lct_tp_p->enable_tp_work_flag)
 			goto exit;
 		TP_LOGW("Enbale Touchpad ...\n");
 		ret = lct_tp_p->pfun(true);
 		if (ret) {
+
 			TP_LOGW("Enable Touchpad Failed! ret=%d\n", ret);
 			goto exit;
 		}
@@ -184,9 +196,12 @@ static ssize_t lct_proc_tp_work_write(struct file *file, const char __user *buf,
 	} else {
 		if (!lct_tp_p->enable_tp_work_flag)
 			goto exit;
+
+
 		TP_LOGW("Disable Touchpad ...\n");
 		ret = lct_tp_p->pfun(false);
 		if (ret) {
+
 			TP_LOGW("Disable Touchpad Failed! ret=%d\n", ret);
 			goto exit;
 		}
@@ -199,7 +214,5 @@ exit:
 	return cnt;
 }
 
-#ifdef LCT_TP_STANDALONE_MODULE
 MODULE_DESCRIPTION("Touchpad Work Contoller Driver");
 MODULE_LICENSE("GPL");
-#endif

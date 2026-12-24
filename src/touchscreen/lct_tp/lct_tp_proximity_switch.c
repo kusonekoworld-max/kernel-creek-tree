@@ -54,6 +54,7 @@ typedef struct lct_tp{
  ****************************************************************************************
  */
 static lct_tp_t *lct_tp_p = NULL;
+bool tp_proximity_probe = false;
 
 /*
  * FUNCTION DEFINITIONS
@@ -68,6 +69,13 @@ static const struct proc_ops lct_proc_tp_proximity_switch_fops = {
 	.proc_write	= lct_proc_tp_proximity_switch_write,
 };
 
+
+
+
+
+
+
+
 int init_lct_tp_proximity_switch(tp_proximity_switch_cb_t callback)
 {
 	if (NULL == callback) {
@@ -78,6 +86,7 @@ int init_lct_tp_proximity_switch(tp_proximity_switch_cb_t callback)
 	TP_LOGW("Initialization tp_proximity_switch node!\n");
 	lct_tp_p = kzalloc(sizeof(lct_tp_t), GFP_KERNEL);
 	if (IS_ERR_OR_NULL(lct_tp_p)){
+
 		TP_LOGE("kzalloc() request memory failed!\n");
 		return -ENOMEM;
 	}
@@ -89,9 +98,11 @@ int init_lct_tp_proximity_switch(tp_proximity_switch_cb_t callback)
 		return -1;
 	}
 
+	tp_proximity_probe = true;
 	return 0;
 }
 EXPORT_SYMBOL(init_lct_tp_proximity_switch);
+
 
 void uninit_lct_tp_proximity_switch(void)
 {
@@ -101,29 +112,38 @@ void uninit_lct_tp_proximity_switch(void)
 	if (lct_tp_p->proc_entry_tp != NULL) {
 		remove_proc_entry(TP_PROXIMITY_SWITCH_NAME, NULL);
 		lct_tp_p->proc_entry_tp = NULL;
+
 		TP_LOGW("remove /proc/%s\n", TP_PROXIMITY_SWITCH_NAME);
 	}
 	kfree(lct_tp_p);
+	tp_proximity_probe = false;
 	return;
 }
 EXPORT_SYMBOL(uninit_lct_tp_proximity_switch);
 
+
 void set_lct_tp_proximity_switch_status(bool en)
 {
-	if (!lct_tp_p) {
-		TP_LOGW("tp probe Failed to load successfully \n");
+	if (!tp_proximity_probe) {
+		TP_LOGW("tp probe Failed to load successfully ");
 		return;
 	}
-	TP_LOGW("set_lct_tp_proximity_switch_status en=%d\n", en);
+
 	lct_tp_p->tp_proximity_switch_flag = en;
+	TP_LOGW("set_lct_tp_proximity_switch_status en=%d\n", en);
 }
 EXPORT_SYMBOL(set_lct_tp_proximity_switch_status);
 
 bool get_lct_tp_proximity_switch_status(void)
 {
-	return lct_tp_p->tp_proximity_switch_flag;
+	return lct_tp_p && lct_tp_p->tp_proximity_switch_flag;
 }
 EXPORT_SYMBOL(get_lct_tp_proximity_switch_status);
+
+
+
+
+
 
 static int lct_creat_proc_tp_entry(void)
 {
@@ -176,12 +196,14 @@ static ssize_t lct_proc_tp_proximity_switch_write(struct file *file, const char 
 	if (sscanf(page, "%u", &input) != 1)
 		return -EINVAL;
 
+
 	if (input > 0) {
 		if (lct_tp_p->tp_proximity_switch_flag)
 			goto exit;
 		TP_LOGW("Enbale Proimity Touchpad ...\n");
 		ret = lct_tp_p->pfun(true);
 		if (ret) {
+
 			TP_LOGW("Enable Touchpad Proimity Failed! ret=%d\n", ret);
 			goto exit;
 		}
@@ -189,9 +211,12 @@ static ssize_t lct_proc_tp_proximity_switch_write(struct file *file, const char 
 	} else {
 		if (!lct_tp_p->tp_proximity_switch_flag)
 			goto exit;
+
+
 		TP_LOGW("Disable Touchpad Proimity ...\n");
 		ret = lct_tp_p->pfun(false);
 		if (ret) {
+
 			TP_LOGW("Disable Touchpad Proimity Failed! ret=%d\n", ret);
 			goto exit;
 		}
@@ -204,7 +229,5 @@ exit:
 	return cnt;
 }
 
-#ifdef LCT_TP_STANDALONE_MODULE
 MODULE_DESCRIPTION("Touchpad Work Contoller Driver");
 MODULE_LICENSE("GPL");
-#endif
