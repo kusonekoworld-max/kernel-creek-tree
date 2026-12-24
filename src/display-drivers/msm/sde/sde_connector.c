@@ -29,6 +29,7 @@
 #include "mi_disp_print.h"
 #include "mi_disp_debugfs.h"
 #include "mi_dsi_display.h"
+#include "mi_disp_event.h"
 #endif
 
 #define BL_NODE_NAME_SIZE 32
@@ -218,7 +219,7 @@ static int sde_backlight_device_update_status(struct backlight_device *bd)
 		}
 #ifdef MI_DISPLAY_MODIFY
 		mi_disp_feature_event_notify_by_type(mi_get_disp_id(display->display_type),
-			MI_DISP_EVENT_BACKLIGHT, sizeof(brightness), &brightness);
+			MI_DISP_EVENT_BACKLIGHT, sizeof(brightness), brightness);
 
 		display->panel->bl_config.bl_level = bl_lvl;
 		SDE_ATRACE_INT("backlight_brightness", bl_lvl);
@@ -2890,6 +2891,9 @@ static irqreturn_t esd_err_irq_handle(int irq, void *data)
 	bool panel_on = false;
 	char err_irq_gpio_status = 1;
 	bool panel_status = false;
+#ifdef MI_DISPLAY_MODIFY
+	struct mi_event_info mi_event = {0};
+#endif
 	panel_status = dsi_display->panel->panel_status;
 
 	if (!c_conn && !c_conn->display) {
@@ -2908,6 +2912,16 @@ static irqreturn_t esd_err_irq_handle(int irq, void *data)
 		SDE_ERROR("esd check irq report PANEL_DEAD conn_id: %d enc_id: %d, panel_status[%d]\n",
 		c_conn->base.base.id, c_conn->encoder->base.id, panel_on);
 
+
+#ifdef MI_DISPLAY_MODIFY
+		if (!strcmp(dsi_display->display_type, "primary")) {
+			mi_event.event_type = MI_EVENT_PRI_PANEL_IRQ_ESD;
+			mi_disp_mievent_int(MI_DISP_PRIMARY, &mi_event);
+		} else {
+			mi_event.event_type = MI_EVENT_SEC_PANEL_IRQ_ESD;
+			mi_disp_mievent_int(MI_DISP_SECONDARY, &mi_event);
+		}
+#endif
 		dsi_display->panel->esd_status = true;
 		c_conn->panel_dead = true;
 		event.type = DRM_EVENT_PANEL_DEAD;
@@ -2990,6 +3004,9 @@ int sde_connector_esd_status(struct drm_connector *conn)
 {
 	struct sde_connector *sde_conn = NULL;
 	struct dsi_display *display;
+#ifdef MI_DISPLAY_MODIFY
+	struct mi_event_info mi_event = {0};
+#endif
 	int ret = 0;
 
 	if (!conn)
@@ -3013,6 +3030,15 @@ int sde_connector_esd_status(struct drm_connector *conn)
 	mutex_unlock(&sde_conn->lock);
 
 	if (ret <= 0) {
+#ifdef MI_DISPLAY_MODIFY
+		if (!strcmp(display->display_type, "primary")) {
+			mi_event.event_type = MI_EVENT_PRI_PLATFORM_ESD;
+			mi_disp_mievent_int(MI_DISP_PRIMARY, &mi_event);
+		} else {
+			mi_event.event_type = MI_EVENT_SEC_PLATFORM_ESD;
+			mi_disp_mievent_int(MI_DISP_SECONDARY, &mi_event);
+		}
+#endif
 		/* cancel if any pending esd work */
 		sde_connector_schedule_status_work(conn, false);
 		_sde_connector_report_panel_dead(sde_conn, true);
@@ -3025,17 +3051,18 @@ int sde_connector_esd_status(struct drm_connector *conn)
 
 	return ret;
 }
-
 static void sde_connector_check_status_work(struct work_struct *work)
 {
 	struct sde_connector *conn;
 	int rc = 0;
+#ifdef MI_DISPLAY_MODIFY
+	struct mi_event_info mi_event = {0};
+#endif
 	struct device *dev;
 #ifdef MI_DISPLAY_MODIFY
 	struct dsi_display *dsi_display = NULL;
 	struct drm_panel_esd_config *esd_config = NULL;
 #endif
-
 	conn = container_of(to_delayed_work(work),
 			struct sde_connector, status_work);
 	if (!conn) {
@@ -3093,6 +3120,17 @@ static void sde_connector_check_status_work(struct work_struct *work)
 			msecs_to_jiffies(interval));
 		return;
 	}
+#ifdef MI_DISPLAY_MODIFY
+	if (dsi_display) {
+		if (!strcmp(dsi_display->display_type, "primary")) {
+			mi_event.event_type = MI_EVENT_PRI_PANEL_REG_ESD;
+			mi_disp_mievent_int(MI_DISP_PRIMARY, &mi_event);
+		} else {
+			mi_event.event_type = MI_EVENT_SEC_PANEL_REG_ESD;
+			mi_disp_mievent_int(MI_DISP_SECONDARY, &mi_event);
+		}
+	}
+#endif
 	_sde_connector_report_panel_dead(conn, false);
 }
 

@@ -1,28 +1,78 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * mi_disp_print.h -- reconstructed from msm_drm.ko.
- *
- * [BIN] mi_disp_local_time_printk @ 0x002dxxxx uses the format
- *   "%s[mi_disp:%ps][%d-%02d-%02d %02d:%02d:%02d.%06lu] %pV"
- * and mi_disp_printk() is called from every other function in the layer as
- *   mi_disp_printk(&DAT_xxx, "text")  -> so it is a (fmt, ...) wrapper.
- * mi_disp_dbg() is the debug-level entry used by the *_dbg macros.
+ * Copyright (c) 2020, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2020 XiaoMi, Inc. All rights reserved.
  */
-#ifndef __MI_DISP_PRINT_H
-#define __MI_DISP_PRINT_H
 
-#include <linux/kernel.h>
+#ifndef _MI_DISP_PRINT_H_
+#define _MI_DISP_PRINT_H_
+
+#include <linux/compiler.h>
 #include <linux/printk.h>
 
-int mi_disp_printk(const char *fmt, ...);
-int mi_disp_dbg(const char *fmt, ...);
-void mi_disp_local_time_printk(const char *fmt, ...);
+#include "mi_disp_config.h"
+#include "mi_disp_debugfs.h"
 
-#define DISP_INFO(fmt, ...)	mi_disp_printk("[I]" fmt, ##__VA_ARGS__)
-#define DISP_ERROR(fmt, ...)	mi_disp_printk("[E]" fmt, ##__VA_ARGS__)
-#define DISP_WARN(fmt, ...)	mi_disp_printk("[W]" fmt, ##__VA_ARGS__)
-#define DISP_DEBUG(fmt, ...)	mi_disp_dbg("[D]" fmt, ##__VA_ARGS__)
-/* [BIN] the binary's log prefix is "mi_disp:" -- see mi_disp_local_time_printk */
-#define DISP_TIME_INFO(fmt, ...)	mi_disp_local_time_printk(fmt, ##__VA_ARGS__)
+#if MI_DISP_PRINT_ENABLE
+#define DISP_NAME    "mi_disp"
 
-#endif /* __MI_DISP_PRINT_H */
+__printf(2, 3)
+void mi_disp_printk(const char *level, const char *format, ...);
+__printf(1, 2)
+void mi_disp_dbg(const char *format, ...);
+__printf(2, 3)
+void mi_disp_local_time_printk(const char *level, const char *format, ...);
+__printf(1, 2)
+void mi_disp_local_time_dbg(const char *format, ...);
+
+#define DISP_WARN(fmt, ...)     \
+		mi_disp_printk(KERN_WARNING, "[W]" fmt, ##__VA_ARGS__)
+
+#define DISP_INFO(fmt, ...)     \
+		mi_disp_printk(KERN_ERR, "[I]" fmt, ##__VA_ARGS__)
+
+#define DISP_ERROR(fmt, ...)    \
+		mi_disp_printk(KERN_ERR, "[E]" fmt, ##__VA_ARGS__)
+
+#define DISP_DEBUG(fmt, ...)                               \
+	do {                                                   \
+		if (is_enable_debug_log())                         \
+			mi_disp_dbg("[D]" fmt, ##__VA_ARGS__);    \
+		else                                               \
+			pr_debug("[D]" fmt, ##__VA_ARGS__);       \
+	} while (0)
+
+#define DISP_TIME_WARN(fmt, ...)   \
+		mi_disp_local_time_printk(KERN_WARNING, "[W]" fmt, ##__VA_ARGS__)
+#define DISP_TIME_INFO(fmt, ...)   \
+		mi_disp_local_time_printk(KERN_INFO, "[I]" fmt, ##__VA_ARGS__)
+#define DISP_TIME_ERROR(fmt, ...)  \
+		mi_disp_local_time_printk(KERN_ERR, "[E]" fmt, ##__VA_ARGS__)
+#define DISP_TIME_DEBUG(fmt, ...)                             \
+	do {                                                     \
+		if (is_enable_debug_log())                           \
+			mi_disp_local_time_dbg("[D]" fmt, ##__VA_ARGS__);  \
+		else                                                 \
+			pr_debug("[D]" fmt, ##__VA_ARGS__);         \
+	} while (0)
+#else /* !MI_DISP_PRINT_ENABLE */
+#define DISP_WARN(fmt, ...)     \
+		printk(KERN_WARNING, fmt, ##__VA_ARGS__)
+#define DISP_INFO(fmt, ...)     \
+		printk(KERN_INFO, fmt, ##__VA_ARGS__)
+#define DISP_ERROR(fmt, ...)    \
+		printk(KERN_ERR, fmt, ##__VA_ARGS__)
+#define DISP_DEBUG(fmt, ...)    \
+		pr_debug(fmt, ##__VA_ARGS__)
+#define DISP_TIME_WARN(fmt, ...)   \
+		printk(KERN_WARNING, fmt, ##__VA_ARGS__)
+#define DISP_TIME_INFO(fmt, ...)   \
+		printk(KERN_INFO, fmt, ##__VA_ARGS__)
+#define DISP_TIME_ERROR(fmt, ...)  \
+		printk(KERN_ERR, fmt, ##__VA_ARGS__)
+#define DISP_TIME_DEBUG(fmt, ...)  \
+			pr_debug(fmt, ##__VA_ARGS__)
+#endif
+
+
+#endif /* _MI_DISP_PRINT_H_ */

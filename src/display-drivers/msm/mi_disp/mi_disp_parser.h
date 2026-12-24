@@ -1,20 +1,19 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * mi_disp_parser.h -- reconstructed from msm_drm.ko.
- *
- * [BIN] mi_dsi_panel_parse_multi_timing_config walks the panel's DT node counting sub-nodes
- * whose names end in "fps"; mi_disp_parse_ulong() / mi_disp_parse_string() are the helpers it
- * uses (rodata-adjacent call cluster). Signatures are taken from the call shapes.
+ * Copyright (c) 2020, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2020 XiaoMi, Inc. All rights reserved.
  */
-#ifndef __MI_DISP_PARSER_H
-#define __MI_DISP_PARSER_H
 
-#include <linux/types.h>
+#ifndef _MI_DISP_PARSE_H_
+#define _MI_DISP_PARSE_H_
 
-struct device_node;
 
-int mi_disp_parse_ulong(struct device_node *np, const char *name, unsigned long *out);
-int mi_disp_parse_string(struct device_node *np, const char *name, char **out, int len);
-int mi_disp_parse_int(struct device_node *np, const char *name, int *out);
+#include "dsi_panel.h"
+#include "dsi_parser.h"
 
-#endif /* __MI_DISP_PARSER_H */
+int mi_dsi_panel_parse_esd_gpio_config(struct dsi_panel *panel);
+int mi_dsi_panel_parse_config(struct dsi_panel *panel);
+
+void mi_dsi_panel_parse_multi_timing_config(struct dsi_panel *panel);
+
+#endif /* _MI_DISP_PARSE_H_ */

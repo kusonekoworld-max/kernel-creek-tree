@@ -26,6 +26,7 @@
 #include "mi_panel_id.h"
 #include "mi_dsi_display.h"
 #include "mi_dsi_panel_count.h"
+#include "mi_disp_event.h"
 #endif
 
 #include "lcd_bias.h"
@@ -549,6 +550,9 @@ static int dsi_panel_tx_cmd_set(struct dsi_panel *panel,
 	u32 count;
 	enum dsi_cmd_set_state state;
 	struct dsi_display_mode *mode;
+#ifdef MI_DISPLAY_MODIFY
+	struct mi_event_info mi_event = {0};
+#endif
 
 	if (!panel || !panel->cur_mode)
 		return -EINVAL;
@@ -578,6 +582,15 @@ static int dsi_panel_tx_cmd_set(struct dsi_panel *panel,
 		len = dsi_host_transfer_sub(panel->host, cmds);
 		if (len < 0) {
 			rc = len;
+#ifdef MI_DISPLAY_MODIFY
+			mi_event.event_type = MI_EVENT_CMD_SEND_FAILED;
+			mi_event.event_type_param1 = type;
+			if (!strcmp(panel->type, "primary")) {
+				mi_disp_mievent_int(MI_DISP_PRIMARY, &mi_event);
+			} else {
+				mi_disp_mievent_int(MI_DISP_SECONDARY, &mi_event);
+			}
+#endif
 			DSI_ERR("failed to set cmds(%d), rc=%d\n", type, rc);
 			goto error;
 		}
@@ -810,8 +823,15 @@ int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 	if (panel->host_config.ext_bridge_mode)
 		return 0;
 #ifdef MI_DISPLAY_MODIFY
-	if (panel->mi_cfg.last_bl_level == 0 && bl_lvl){
-		mi_dsi_panel_state_count(panel, PANEL_POWERON_COST, 0);
+	if (bl_lvl) {
+		if (panel->mi_cfg.last_bl_level == 0)
+			mi_dsi_panel_state_count(panel, PANEL_POWERON_COST, 0);
+	} else if (!panel->mi_cfg.bl_zero_pending) {
+		/* backlight goes to 0 on a panel that has been on for a while: see dsi_panel_disable() */
+		panel->mi_cfg.bl_zero_jiffies = jiffies;
+		if (panel->power_mode == SDE_MODE_DPMS_ON &&
+			panel->mi_cfg.bl_zero_jiffies - panel->mi_cfg.panel_on_jiffies > msecs_to_jiffies(1000))
+			panel->mi_cfg.bl_zero_pending = true;
 	}
 
 	if (is_backlight_set_skip(panel, bl_lvl)) {
@@ -2795,6 +2815,9 @@ static int dsi_panel_parse_gpios(struct dsi_panel *panel)
 		       panel->name, rc);
 		goto error;
 	}
+
+
+
 
 	panel->panel_test_gpio = utils->get_named_gpio(utils->data,
 					"qcom,mdss-dsi-panel-test-pin",
@@ -5336,6 +5359,9 @@ int dsi_panel_enable(struct dsi_panel *panel)
 		}
 	}
 	panel->panel_initialized = true;
+#ifdef MI_DISPLAY_MODIFY
+	panel->mi_cfg.panel_on_jiffies = jiffies;
+#endif
 
 error:
 	mutex_unlock(&panel->panel_lock);
@@ -5360,6 +5386,7 @@ int dsi_panel_post_enable(struct dsi_panel *panel)
 		goto error;
 	}
 error:
+
 
 	rc = mi_dsi_panel_match_fps_setting(panel, panel->cur_mode);
 	printk("LC_DEBUG func:%s , line= %d \n", __func__, __LINE__);
@@ -5403,6 +5430,7 @@ int dsi_panel_disable(struct dsi_panel *panel)
 	int rc = 0;
 #ifdef MI_DISPLAY_MODIFY
 	struct mi_dsi_panel_cfg *mi_cfg  = NULL;
+	struct mi_event_info mi_event = {0};
 #endif
 	if (!panel) {
 		DSI_ERR("invalid params\n");
@@ -5463,6 +5491,17 @@ int dsi_panel_disable(struct dsi_panel *panel)
 	mi_dsi_panel_state_count(panel, PANEL_ACTIVE, 0);
 	mi_dsi_panel_state_count(panel, PANEL_FPS, 0);
 	mi_dsi_panel_state_count(panel, PANEL_DOZE_ACTIVE, 0);
+	if (mi_cfg->bl_zero_pending) {
+		mi_cfg->bl_zero_pending = false;
+		if (jiffies - mi_cfg->bl_zero_jiffies > msecs_to_jiffies(1000)) {
+			mi_event.event_type = MI_EVENT_BACKLIGHT_ZERO;
+			if (!strcmp(panel->type, "primary")) {
+				mi_disp_mievent_int(MI_DISP_PRIMARY, &mi_event);
+			} else {
+				mi_disp_mievent_int(MI_DISP_SECONDARY, &mi_event);
+			}
+		}
+	}
 	DISP_TIME_INFO("%s panel: DSI_CMD_SET_OFF\n", panel->type);
 #endif
 	mutex_unlock(&panel->panel_lock);

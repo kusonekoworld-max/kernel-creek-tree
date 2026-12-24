@@ -10,6 +10,10 @@
 #include <linux/string.h>
 #include <drm/msm_drm_pp.h>
 #include "sde_color_processing.h"
+
+#ifdef MI_DISPLAY_MODIFY
+#include "mi_disp_event.h"
+#endif
 #include "sde_kms.h"
 #include "sde_crtc.h"
 #include "sde_hw_dspp.h"
@@ -249,12 +253,23 @@ static int _set_dspp_pcc_feature(struct sde_hw_dspp *hw_dspp,
 				struct sde_crtc *hw_crtc)
 {
 	int ret = 0;
+#ifdef MI_DISPLAY_MODIFY
+	struct drm_msm_pcc *pcc_cfg;
+	struct mi_event_info mi_event = {0};
+#endif
 
 	if (!hw_dspp || !hw_dspp->ops.setup_pcc)
 		ret = -EINVAL;
 	else
 		hw_dspp->ops.setup_pcc(hw_dspp, hw_cfg);
 
+#ifdef MI_DISPLAY_MODIFY
+	pcc_cfg = hw_cfg->payload;
+	if (pcc_cfg && !pcc_cfg->r.r && !pcc_cfg->g.g && !pcc_cfg->b.b) {
+		mi_event.event_type = MI_EVENT_ALL_ZERO_PCC;
+		mi_disp_mievent_int(MI_DISP_PRIMARY, &mi_event);
+	}
+#endif
 	return ret;
 }
 

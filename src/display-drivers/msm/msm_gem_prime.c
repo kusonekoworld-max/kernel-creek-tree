@@ -19,6 +19,10 @@
 #include "msm_drv.h"
 #include "msm_gem.h"
 #include "msm_mmu.h"
+
+#ifdef MI_DISPLAY_MODIFY
+#include "mi_disp_event.h"
+#endif
 #include "msm_kms.h"
 
 #include <drm/drm_drv.h>
@@ -106,6 +110,9 @@ struct drm_gem_object *msm_gem_prime_import(struct drm_device *dev,
 	int ret;
 	bool lazy_unmap = true;
 	u32 domain;
+#ifdef MI_DISPLAY_MODIFY
+	struct mi_event_info mi_event = {0};
+#endif
 
 	if (!dma_buf || !dev->dev_private)
 		return ERR_PTR(-EINVAL);
@@ -180,6 +187,11 @@ struct drm_gem_object *msm_gem_prime_import(struct drm_device *dev,
 	sgt = dma_buf_map_attachment(attach, DMA_BIDIRECTIONAL);
 	if (IS_ERR(sgt)) {
 		ret = PTR_ERR(sgt);
+#ifdef MI_DISPLAY_MODIFY
+		mi_event.event_type = MI_EVENT_DMA_BUF_ALLOCATE_FAILED;
+		mi_event.event_type_param1 = ret;
+		mi_disp_mievent_int(MI_DISP_PRIMARY, &mi_event);
+#endif
 		DRM_ERROR(
 		"dma_buf_map_attachment failure, err=%d\n", ret);
 		goto fail_detach;

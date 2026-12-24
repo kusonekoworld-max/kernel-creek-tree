@@ -1,117 +1,400 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * mi_dsi_panel.h -- reconstructed from msm_drm.ko.
- *
- * This header is the one the published tree needs most: msm/dsi/dsi_panel.h includes it
- * unconditionally inside `#ifdef MI_DISPLAY_MODIFY` and embeds two of its structs by value:
- *
- *   struct mi_dsi_panel_cfg   mi_cfg;      (dsi_panel.h:318)
- *   struct mi_dsi_panel_count mi_count;    (dsi_panel.h:320)
- *
- * The member list below is not invented: 90-needs.py enumerated every member the published
- * code dereferences (9 for mi_cfg) and the decompiler supplied the rest of the layout from
- * the offsets the binary uses. Offsets are quoted where known.
+ * Copyright (c) 2020, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2020 XiaoMi, Inc. All rights reserved.
  */
-#ifndef __MI_DSI_PANEL_H
-#define __MI_DSI_PANEL_H
-struct dsi_panel;
-struct dsi_display_mode;
-struct dsi_parser_utils;
+
+#ifndef _MI_DSI_PANEL_H_
+#define _MI_DSI_PANEL_H_
 
 #include <linux/types.h>
-#include <linux/mutex.h>
-#include <linux/ktime.h>
+#include "dsi_defs.h"
+#include "mi_disp_feature.h"
+#include <linux/pm_wakeup.h>
+#include <drm/mi_disp.h>
 
-#include "mi_disp_config.h"
+/* ---------------------------- */
+/* | 15 - 14 | 13 - 7 | 6 - 0 | */
+/* ---------------------------- */
+/* |   mode  | sf fps | min fps| */
+/* ---------------------------- -*/
+/* mode: 1 idle, 2 auto, 3 qsync */
+/*   1 << 14 | 120 << 7 | 24     */
+/* ---------------------------- */
+#define FPS_NORMAL           0
+#define FPS_VALUE_MASK       0x7F
+#define FPS_SF_FPS_OFFSET    7
+#define FPS_MODE_OFFSET      14
+#define FPS_MODE_VALUE_MASK  0x3
+#define FPS_MODE_IDLE        1
+#define FPS_MODE_AUTO        2
+#define FPS_MODE_QSYNC       3
+#define FPS_COUNT(DDIC_MODE,DDIC_FPS,DDIC_MIN_FPS) ((DDIC_MODE * 100000) + (DDIC_FPS * 100) + DDIC_MIN_FPS)
 
-/* [BIN] mi_dsi_panel_set_doze_brightness switches on these */
-enum mi_doze_brightness {
-	MI_DOZE_BRIGHTNESS_OFF = 0,
-	MI_DOZE_BRIGHTNESS_LBM,
-	MI_DOZE_BRIGHTNESS_HBM,
-	MI_DOZE_BRIGHTNESS_MAX,
+#define PMIC_PWRKEY_BARK_TRIGGER 1
+#define PMIC_PWRKEY_TRIGGER 2
+#define PMIC_PWRKEY_RESIN_BARK_TRIGGER 3
+#define DISPLAY_DELAY_SHUTDOWN_TIME_MS 1800
+
+#ifndef ARRAY_SIZE
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#endif
+
+enum cabc_type {
+	CABC_OFF = 0,
+	CABC_UI_ON,
+	CABC_MOVIE_ON,
+	CABC_STILL_ON,
 };
 
-/* [BIN] mi_dsi_panel_state_count / mi_panel_state_name table */
-enum mi_panel_state {
-	MI_PANEL_STATE_OFF = 0,
-	MI_PANEL_STATE_ON,
-	MI_PANEL_STATE_DOZE,
-	MI_PANEL_STATE_DOZE_SUSPEND,
-	MI_PANEL_STATE_MAX,
+enum dbv_Interval {
+	DBV_IN19_27 = 0x0,
+	DBV_IN28_4B,
+	DBV_IN4C_83,
+	DBV_MAX
 };
 
-/* [BIN] the stock tree's dsi_panel.c uses these names for the same states */
-/* [BIN] the stock tree's dsi_panel.c uses these names for the same states */
-#define PANEL_POWERON_COST	(MI_PANEL_STATE_MAX + 1)
-#define PANEL_STATE_DOZE_HIGH	(MI_PANEL_STATE_MAX + 2)
-#define PANEL_STATE_DOZE_LOW	(MI_PANEL_STATE_MAX + 3)
-#define STATE_NONE		0
-#define PANEL_STATE_OFF		MI_PANEL_STATE_OFF
-#define PANEL_ESD			(MI_PANEL_STATE_MAX + 4)
+struct dsi_panel;
+
+enum backlight_dimming_state {
+	STATE_NONE,
+	STATE_DIM_BLOCK,
+	STATE_DIM_RESTORE,
+	STATE_ALL
+};
+
+enum dimming_speed_state {
+	DIMMING_NONE = 0,
+	DIMMING_LOW_BL,
+	DIMMING_MEDIUM_BL,
+	DIMMING_NORMAL_BL,
+	DIMMING_HIGH_BL,
+	DIMMING_ALL
+};
+
+enum dimming_speed_switch {
+	DIMMING_SPEED_SWITCH_OFF = 0,
+	DIMMING_SPEED_SWITCH_ON,
+	DIMMING_SPEED_SWITCH_DEFAULT,
+	DIMMING_SPEED_SWITCH_ALL
+};
+
+enum dimming_speed {
+	DIMMING_SPEED_0FRAME = 0,
+	DIMMING_SPEED_4FRAME = 4,
+	DIMMING_SPEED_8FRAME = 8,
+	DIMMING_SPEED_ALL
+};
+
+enum panel_state {
+	PANEL_STATE_OFF = 0,
+	PANEL_STATE_ON,
+	PANEL_STATE_DOZE_HIGH,
+	PANEL_STATE_DOZE_LOW,
+	PANEL_STATE_MAX,
+};
+
+enum hbm_level {
+	HBM_OFF = 0,
+	HBM_ON_L1,
+	HBM_ON_L2,
+	HBM_ON_L3,
+	HBM_ON_L4,
+	HBM_ON_L5,
+};
+
+enum lhbm_update_status {
+	LHBM_STATUS_OFF,
+	LHBM_STATUS_WHITE_1000NIT,
+	LHBM_STATUS_WHITE_110NIT,
+	LHBM_STATUS_GREEN_500NIT,
+	LHBM_STATUS_MAX,
+};
+
+enum dc_lut_state {
+	DC_LUT_60HZ,
+	DC_LUT_120HZ,
+	DC_LUT_MAX
+};
+
+enum dc_feature_type {
+	TYPE_NONE = 0,
+	TYPE_CRC_SKIP_BL
+};
+
+/* Enter/Exit DC_LUT info */
+struct dc_lut_cfg {
+	bool update_done;
+	u8 enter_dc_lut[DC_LUT_MAX][75];
+	u8 exit_dc_lut[DC_LUT_MAX][75];
+};
+
+struct flat_mode_cfg {
+	bool update_done;
+	int cur_flat_state;  /*only use when flat cmd need sync with te*/
+	u8 flat_on_data[4];
+	u8 flat_off_data[4];
+};
+
+struct mi_dsi_panel_cfg {
+	struct dsi_panel *dsi_panel;
+
+	/* xiaomi panel id */
+	u64 mi_panel_id;
+
+	/* xiaomi feature values */
+	int feature_val[DISP_FEATURE_MAX];
+
+	/* indicate esd check gpio and config irq */
+	int esd_err_irq_gpio;
+	int esd_err_irq;
+	int esd_err_irq_flags;
+	bool esd_err_enabled;
+	bool panel_build_id_read_needed;
+
+	/* "backlight is zero" report (dsi_panel.c); written from the stock module, names chosen here */
+	unsigned long panel_on_jiffies;
+	unsigned long bl_zero_jiffies;
+	bool bl_zero_pending;
+
+	/* brightness control */
+	u32 last_bl_level;
+	u32 last_no_zero_bl_level;
+	atomic_t real_brightness_clone;
+	u32 max_brightness_clone;
+
+	/* AOD control */
+	u32 doze_brightness;
+	u32 last_doze_brightness;
+	struct mutex doze_lock;
+	struct wakeup_source *disp_wakelock;
+	int doze_hbm_dbv_level;
+	int doze_lbm_dbv_level;
+	bool aod_status;
+
+	/* DDIC round corner */
+	bool ddic_round_corner_enabled;
+
+	/* DC */
+	bool dc_feature_enable;
+	bool dc_update_flag;
+	enum dc_feature_type dc_type;
+	u32 dc_threshold;
+	struct dc_lut_cfg dc_cfg;
+	u32 real_dc_state;
+	/*dbi*/
+	int real_dbi_state;
+
+	/* flat mode */
+	bool flatmode_default_on_enabled;
+	bool flat_sync_te;
+	bool flat_update_flag;
+	struct flat_mode_cfg flat_cfg;
+
+	/* peak hdr */
+	bool is_peak_hdr;
+
+    /* record the last refresh_rate */
+	u32 last_refresh_rate;
+	u32 last_fps_mode;
+
+	/* Dimming */
+	u32 panel_on_dimming_delay;
+	u32 dimming_state;
+	bool disable_ic_dimming;
+
+	/* Panel status */
+	int panel_state;
+
+	u8 panel_batch_number;
+	bool panel_batch_number_read_done;
+
+	u32 hbm_backlight_threshold;
+	bool count_hbm_by_backlight;
+	int pmic_pwrkey_status;
+
+	/* em cycle 16 pulse for 1920 PWM */
+	bool is_support_1920_pwm;
+	bool is_em_cycle_16_pulse;
+
+	/*DDIC ADD CMD Type*/
+	enum dsi_cmd_set_type skip_source_type;
+
+	/*hbm gamma read*/
+	bool aod_enter_flags;
+	bool aod_exit_flags;
+
+	bool multi_timing_enable;
+
+	enum cabc_type cabc_type;
+};
+
+struct panel_batch_info
+{
+	u8 batch_number;       /* Panel batch number */
+	char *batch_name;      /* Panel batch name */
+};
+
+struct drm_panel_build_id_config {
+	struct dsi_panel_cmd_set id_cmd;
+	struct dsi_panel_cmd_set sub_id_cmd;
+	u32 id_cmds_rlen;
+	u8 build_id;
+};
+
+struct drm_panel_wp_config {
+	struct dsi_panel_cmd_set pre_tx_cmd;
+	struct dsi_panel_cmd_set wp_cmd;
+	u32 wp_read_info_index;
+	u32 wp_cmds_rlen;
+	u8 *return_buf;
+};
+
+struct drm_panel_cell_id_config {
+	struct dsi_panel_cmd_set pre_tx_cmd;
+	struct dsi_panel_cmd_set cell_id_cmd;
+	struct dsi_panel_cmd_set after_tx_cmd;
+	u32 cell_id_read_info_index;
+	u32 cell_id_cmds_rlen;
+	u8 *return_buf;
+};
+
+extern const char *cmd_set_prop_map[DSI_CMD_SET_MAX];
+extern const char *cmd_set_update_map[DSI_CMD_UPDATE_MAX];
+
+int mi_dsi_panel_init(struct dsi_panel *panel);
+int mi_dsi_panel_deinit(struct dsi_panel *panel);
+int mi_dsi_acquire_wakelock(struct dsi_panel *panel);
+int mi_dsi_release_wakelock(struct dsi_panel *panel);
+
+bool is_aod_and_panel_initialized(struct dsi_panel *panel);
 
 bool is_backlight_set_skip(struct dsi_panel *panel, u32 bl_lvl);
-#define FEATURE_OFF		0
 
-/* [BIN] the feature indexes are the uapi enum values (mi_disp.h:
- * HBM=1, FLAT_MODE=6, ... DISP_FEATURE_MAX=59). Pulled in via the uapi
- * header where the callers include it. */
-#define PANEL_ACTIVE		MI_PANEL_STATE_ON
-#define PANEL_FPS		MI_PANEL_STATE_MAX
-#define PANEL_DOZE_ACTIVE	MI_PANEL_STATE_DOZE
+void mi_dsi_panel_update_last_bl_level(struct dsi_panel *panel,
+			int brightness);
 
-/*
- * struct mi_dsi_panel_count -- per-panel state counters.
- *
- * [BIN] mi_dsi_panel_state_count() takes (panel, state, value) and adds `value` into one of
- * a small array of counters, after resolving the panel's interface name ("primary" vs the
- * rest) by strcmp on panel->mi_cfg.<name>. The array length is MAX_PANEL_STATE_NUM.
- */
-struct mi_dsi_panel_count {
-	atomic_t state_count[MAX_PANEL_STATE_NUM];
-	struct class *class;
-};
+bool is_hbm_fod_on(struct dsi_panel *panel);
 
-/*
- * struct mi_dsi_panel_cfg -- the Xiaomi panel configuration embedded in struct dsi_panel.
- *
- * Members proven by the published tree (90-needs.py):
- *   dimming_state, doze_brightness, doze_lock, feature_val, is_peak_hdr,
- *   last_bl_level, mi_panel_id, multi_timing_enable, panel_state
- * The trailing timing tables are the ones mi_dsi_panel_parse_multi_timing_config fills and
- * mi_dsi_panel_match_fps_setting switches on; their contents come from DT, so only the
- * presence and the "enabled" flag the binary tests are represented here.
- */
-struct mi_dsi_panel_cfg {
-	/* --- members the published code names --- */
-	u32 feature_val[DISP_FEATURE_MAX];	/* [BIN] indexed by the uapi DISP_FEATURE_* enum (mi_disp.h) */
-	u32 dimming_state;		/* [BIN] DIMMINGON/DIMMINGOFF switch */
-	u32 doze_brightness;		/* enum mi_doze_brightness          */
-	u32 panel_state;		/* enum mi_panel_state              */
-	u32 last_bl_level;		/* [BIN] compared at dsi_panel.c:814*/
-	u32 mi_panel_id;		/* enum mi_panel_id (dsi_panel.c:3184)*/
-	bool is_peak_hdr;		/* HDR mode flag                    */
-	bool multi_timing_enable;	/* [BIN] the 0x2c0 flag match_fps_setting tests */
-	struct mutex doze_lock;
+int mi_dsi_panel_esd_irq_ctrl(struct dsi_panel *panel,
+			bool enable);
 
-	/* --- timing tables filled from DT (contents are DT, not binary) --- */
-	u32 timing_fps[MAX_DOZE_BRIGHTNESS_NUM];
-	int timing_count;
-};
+int mi_dsi_panel_esd_irq_ctrl_locked(struct dsi_panel *panel,
+			bool enable);
 
-void mi_dsi_panel_init(struct dsi_panel *panel);
-void mi_dsi_panel_parse_multi_timing_config(struct dsi_panel *panel);
-int mi_dsi_panel_parse_sub_timing(void *mi_timing, void *utils);
+int mi_dsi_print_51_backlight_log(struct dsi_panel *panel,
+			struct dsi_cmd_desc *cmd);
+
+int mi_dsi_panel_parse_sub_timing(struct mi_mode_info *mode,
+			struct dsi_parser_utils *utils);
+
+int mi_dsi_panel_parse_cmd_sets_update(struct dsi_panel *panel,
+			struct dsi_display_mode *mode);
+
+int mi_dsi_panel_update_cmd_set(struct dsi_panel *panel,
+			struct dsi_display_mode *cur_mode, enum dsi_cmd_set_type type,
+			struct dsi_cmd_update_info *info, u8 *payload, u32 size);
+
+int mi_dsi_panel_write_cmd_set(struct dsi_panel *panel,
+			struct dsi_panel_cmd_set *cmd_sets);
+
+int mi_dsi_panel_read_batch_number(struct dsi_panel *panel);
+
+bool mi_dsi_panel_is_need_tx_cmd(u32 feature_id);
+
+int mi_dsi_panel_set_disp_param(struct dsi_panel *panel,
+			struct disp_feature_ctl *ctl);
+
+int mi_dsi_panel_get_disp_param(struct dsi_panel *panel,
+			struct disp_feature_ctl *ctl);
+
+ssize_t mi_dsi_panel_show_disp_param(struct dsi_panel *panel,
+			char *buf, size_t size);
+
+int mi_dsi_panel_set_doze_brightness(struct dsi_panel *panel,
+			u32 doze_brightness);
+
+int mi_dsi_panel_get_doze_brightness(struct dsi_panel *panel,
+			u32 *doze_brightness);
+
+int mi_dsi_panel_get_brightness(struct dsi_panel *panel,
+			u32 *brightness);
+
+int mi_dsi_panel_write_dsi_cmd(struct dsi_panel *panel,
+			struct dsi_cmd_rw_ctl *ctl);
+
+int mi_dsi_panel_write_dsi_cmd_set(struct dsi_panel *panel, int type);
+
+ssize_t mi_dsi_panel_show_dsi_cmd_set_type(struct dsi_panel *panel,
+			char *buf, size_t size);
+
+int mi_dsi_panel_set_brightness_clone(struct dsi_panel *panel,
+			u32 brightness_clone);
+
+int mi_dsi_panel_get_brightness_clone(struct dsi_panel *panel,
+			u32 *brightness_clone);
+
+int mi_dsi_panel_get_max_brightness_clone(struct dsi_panel *panel,
+			u32 *max_brightness_clone);
+
+int mi_dsi_panel_set_dc_mode(struct dsi_panel *panel, bool enable);
+
+int mi_dsi_panel_set_dc_mode_locked(struct dsi_panel *panel, bool enable);
+
+int mi_dsi_panel_read_and_update_flat_param_locked(struct dsi_panel *panel);
+
+int mi_dsi_panel_read_and_update_flat_param(struct dsi_panel *panel);
+
+int mi_dsi_panel_read_and_update_dc_param_locked(struct dsi_panel *panel);
+
+int mi_dsi_panel_read_and_update_dc_param(struct dsi_panel *panel);
+
+int mi_dsi_panel_read_and_update_doze_param_locked(struct dsi_panel *panel);
+
+int mi_dsi_panel_read_and_update_doze_param(struct dsi_panel *panel);
+
+int mi_dsi_panel_read_manufacturer_info_locked(struct dsi_panel *panel,
+		u32 manufacturer_info_addr, char *rdbuf, int rdlen);
+
+int mi_dsi_panel_read_manufacturer_info(struct dsi_panel *panel,
+		u32 manufacturer_info_addr, char *rdbuf, int rdlen);
+
+int mi_dsi_panel_read_lhbm_white_param_locked(struct dsi_panel *panel);
+
+int mi_dsi_panel_read_lhbm_white_param(struct dsi_panel *panel);
+
+int mi_dsi_panel_set_round_corner_locked(struct dsi_panel *panel,
+			bool enable);
+
+int mi_dsi_panel_set_round_corner(struct dsi_panel *panel,
+			bool enable);
+
+int mi_dsi_update_flat_mode_on_cmd(struct dsi_panel *panel, enum dsi_cmd_set_type type);
+
+int mi_dsi_update_timing_switch_and_flat_mode_cmd(struct dsi_panel *panel, enum dsi_cmd_set_type type);
+
+int dsi_panel_parse_build_id_read_config(struct dsi_panel *panel);
+
+int mi_dsi_update_51_mipi_cmd(struct dsi_panel *panel, enum dsi_cmd_set_type type, int bl_lvl);
+
+int dsi_panel_parse_wp_reg_read_config(struct dsi_panel *panel);
+
+int dsi_panel_parse_cell_id_read_config(struct dsi_panel *panel);
+
+int mi_dsi_set_switch_cmd_before(struct dsi_panel *panel, int fps_mode);
+int mi_dsi_panel_set_nolp_locked(struct dsi_panel *panel);
+int mi_dsi_panel_update_gamma_param(struct dsi_panel * panel, u32 cmd_update_index,
+               enum dsi_cmd_set_type type);
+int mi_dsi_panel_set_count_info(struct dsi_panel * panel, struct disp_count_info *count_info);
+
+int mi_dsi_panel_aod_to_normal_optimize_locked(struct dsi_panel *panel, bool enable);
+
+int mi_dsi_panel_match_fps_setting(struct dsi_panel *panel, struct dsi_display_mode *adj_mode);
+
 int mi_dsi_panel_parse_timing_fps_params(struct dsi_display_mode *mode,
-					 struct dsi_parser_utils *utils);
-int mi_dsi_panel_parse_cmd_sets_update(struct dsi_panel *panel, void *mode);
-int mi_dsi_panel_parse_esd_gpio_config(struct dsi_panel *panel);
-int mi_dsi_panel_match_fps_setting(struct dsi_panel *panel,
-				   struct dsi_display_mode *mode);
-struct dsi_panel_cmd_set;
-int mi_dsi_panel_write_cmd_set(struct dsi_panel *panel, struct dsi_panel_cmd_set *cmds);
-int mi_dsi_panel_update_last_bl_level(struct dsi_panel *panel, u32 level);
-int mi_dsi_panel_set_doze_brightness(struct dsi_panel *panel, u32 brightness);
-void mi_dsi_panel_state_count(struct dsi_panel *panel, u32 state, u32 value);
-
-#endif /* __MI_DSI_PANEL_H */
+				struct dsi_parser_utils *utils);
+void mi_dsi_update_backlight_in_aod(struct dsi_panel *panel,
+			bool restore_backlight);
+int mi_dsi_print_log(struct dsi_panel *panel,
+			struct dsi_cmd_desc *cmd);
+#endif /* _MI_DSI_PANEL_H_ */

@@ -10,6 +10,10 @@
 #include "sde_core_irq.h"
 #include "sde_formats.h"
 #include "sde_trace.h"
+#ifdef MI_DISPLAY_MODIFY
+#include "dsi_display.h"
+#include "mi_disp_event.h"
+#endif
 
 #define SDE_DEBUG_CMDENC(e, fmt, ...) SDE_DEBUG("enc%d intf%d " fmt, \
 		(e) && (e)->base.parent ? \
@@ -548,6 +552,11 @@ static int _sde_encoder_phys_cmd_handle_framedone_timeout(
 {
 	struct sde_encoder_phys_cmd *cmd_enc =
 			to_sde_encoder_phys_cmd(phys_enc);
+#ifdef MI_DISPLAY_MODIFY
+	struct sde_connector *c_conn;
+	struct dsi_display *dsi_display;
+	struct mi_event_info mi_event = {0};
+#endif
 	bool recovery_events = sde_encoder_recovery_events_enabled(
 			phys_enc->parent);
 	u32 frame_event = SDE_ENCODER_FRAME_EVENT_ERROR
@@ -567,6 +576,25 @@ static int _sde_encoder_phys_cmd_handle_framedone_timeout(
 
 	cmd_enc->frame_tx_timeout_report_cnt++;
 	pending_kickoff_cnt = atomic_read(&phys_enc->pending_kickoff_cnt) + 1;
+#ifdef MI_DISPLAY_MODIFY
+	c_conn = to_sde_connector(phys_enc->connector);
+	if (sde_encoder_is_dsi_display(phys_enc->parent)) {
+		dsi_display = c_conn->display;
+		if (dsi_display) {
+			SDE_ERROR("[%s] pingpong timeout!\n", dsi_display->name);
+			mi_event.event_type = MI_EVENT_PINGPONG_TIMEOUT;
+			if (!c_conn->panel_dead) {
+				if (!strcmp(dsi_display->display_type, "primary")) {
+					mi_disp_mievent_int(MI_DISP_PRIMARY, &mi_event);
+				} else {
+					mi_disp_mievent_int(MI_DISP_SECONDARY, &mi_event);
+				}
+				mi_dsi_panel_state_count(dsi_display->panel, PINGPONG_TIMEOUT, 1);
+			}
+		}
+	}
+#endif
+#line 596
 	SDE_EVT32(DRMID(phys_enc->parent), phys_enc->hw_pp->idx - PINGPONG_0,
 			cmd_enc->frame_tx_timeout_report_cnt,
 			pending_kickoff_cnt,
@@ -1628,6 +1656,11 @@ static int _sde_encoder_phys_cmd_handle_wr_ptr_timeout(
 	bool switch_te;
 	int ret = -ETIMEDOUT;
 	unsigned long lock_flags;
+#ifdef MI_DISPLAY_MODIFY
+	struct sde_connector *c_conn;
+	struct dsi_display *dsi_display;
+	struct mi_event_info mi_event = {0};
+#endif
 
 	switch_te = _sde_encoder_phys_cmd_needs_vsync_change(
 				phys_enc, profile_timestamp);
@@ -1648,12 +1681,27 @@ static int _sde_encoder_phys_cmd_handle_wr_ptr_timeout(
 		/* switch back to default TE */
 		sde_encoder_helper_switch_vsync(phys_enc->parent, false);
 	}
-
 	/*
 	 * Signaling the retire fence at wr_ptr timeout
 	 * to allow the next commit and avoid device freeze.
 	 */
 	if (ret == -ETIMEDOUT) {
+#ifdef MI_DISPLAY_MODIFY
+		c_conn = to_sde_connector(phys_enc->connector);
+		if (sde_encoder_is_dsi_display(phys_enc->parent)) {
+			dsi_display = c_conn->display;
+			if (dsi_display) {
+				mi_event.event_type = MI_EVENT_WR_PTR_TIMEOUT;
+				if (!c_conn->panel_dead) {
+					if (!strcmp(dsi_display->display_type, "primary")) {
+						mi_disp_mievent_int(MI_DISP_PRIMARY, &mi_event);
+					} else {
+						mi_disp_mievent_int(MI_DISP_SECONDARY, &mi_event);
+					}
+				}
+			}
+		}
+#endif
 		SDE_ERROR_CMDENC(cmd_enc,
 			"wr_ptr_irq wait failed, switch_te:%d\n", switch_te);
 		SDE_EVT32(DRMID(phys_enc->parent), switch_te, SDE_EVTLOG_ERROR);

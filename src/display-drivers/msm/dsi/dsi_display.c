@@ -33,6 +33,7 @@
 #include "mi_disp_print.h"
 #include "mi_panel_id.h"
 #include "mi_dsi_panel_count.h"
+#include "mi_disp_event.h"
 #endif
 
 #define to_dsi_display(x) container_of(x, struct dsi_display, host)
@@ -1501,11 +1502,19 @@ int dsi_display_set_power(struct drm_connector *connector,
 		if ((display->panel->power_mode == SDE_MODE_DPMS_LP1) ||
 			(display->panel->power_mode == SDE_MODE_DPMS_LP2))
 			rc = dsi_panel_set_nolp(display->panel);
+#ifdef MI_DISPLAY_MODIFY
+		if (!rc) {
+			if (ESD_TYPE != 0) {
+				DSI_INFO("[%d] recovery done\n", ESD_TYPE);
+				mi_disp_mievent_recovery(ESD_TYPE);
+			}
+		}
+#endif
 		break;
 	case SDE_MODE_DPMS_OFF:
 #ifdef MI_DISPLAY_MODIFY
 		mi_disp_feature_event_notify_by_type(mi_get_disp_id(display->display_type),
-			MI_DISP_EVENT_POWER, sizeof(power_mode), &power_mode);
+			MI_DISP_EVENT_POWER, sizeof(power_mode), power_mode);
 		fallthrough;
 #endif
 	default:
@@ -1524,7 +1533,7 @@ int dsi_display_set_power(struct drm_connector *connector,
 		display->panel->power_mode = power_mode;
 
 		mi_disp_feature_event_notify_by_type(mi_get_disp_id(display->display_type),
-			MI_DISP_EVENT_POWER, sizeof(power_mode), &power_mode);
+			MI_DISP_EVENT_POWER, sizeof(power_mode), power_mode);
 	}
 
 	mutex_unlock(&display->panel->mi_cfg.doze_lock);
@@ -6069,6 +6078,9 @@ error_ctrl_deinit:
 		dsi_ctrl_put(display_ctrl->ctrl);
 		dsi_phy_put(display_ctrl->phy);
 	}
+#ifdef MI_DISPLAY_MODIFY
+	mi_disp_mievent_str(MI_EVENT_DSI_ERROR);
+#endif
 	(void)dsi_display_debugfs_deinit(display);
 error:
 	mutex_unlock(&display->display_lock);
@@ -6153,6 +6165,9 @@ static int dsi_display_init(struct dsi_display *display)
 
 	rc = _dsi_display_dev_init(display);
 	if (rc) {
+#ifdef MI_DISPLAY_MODIFY
+		mi_disp_mievent_str(MI_EVENT_PANEL_HW_RESOURCE_GET_FAILED);
+#endif
 		DSI_ERR("device init failed, rc=%d\n", rc);
 		goto end;
 	}
@@ -6171,6 +6186,9 @@ static int dsi_display_init(struct dsi_display *display)
 		rc = dsi_pwr_enable_regulator(&display->panel->power_info,
 								true);
 		if (rc) {
+#ifdef MI_DISPLAY_MODIFY
+			mi_disp_mievent_str(MI_EVENT_PANEL_HW_RESOURCE_GET_FAILED);
+#endif
 			DSI_ERR("[%s] failed to enable vregs, rc=%d\n",
 					display->panel->name, rc);
 			return rc;
@@ -6179,8 +6197,12 @@ static int dsi_display_init(struct dsi_display *display)
 
 	rc = component_add(&pdev->dev, &dsi_display_comp_ops);
 
-	if (rc)
+	if (rc) {
 		DSI_ERR("component add failed, rc=%d\n", rc);
+#ifdef MI_DISPLAY_MODIFY
+		mi_disp_mievent_str(MI_EVENT_PANEL_HW_RESOURCE_GET_FAILED);
+#endif
+	}
 
 	DSI_DEBUG("component add success: %s\n", display->name);
 end:
@@ -6270,9 +6292,13 @@ int dsi_display_dev_probe(struct platform_device *pdev)
 	if (boot_disp->boot_disp_en) {
 		/* The panel name should be same as UEFI name index */
 		panel_node = of_find_node_by_name(mdp_node, boot_disp->name);
-		if (!panel_node)
+		if (!panel_node) {
+#ifdef MI_DISPLAY_MODIFY
+			mi_disp_mievent_str(MI_EVENT_PANEL_RECOGNIZE_ERR);
+#endif
 			DSI_WARN("%s panel_node %s not found\n", display->display_type,
 					boot_disp->name);
+		}
 	} else {
 		panel_node = of_parse_phandle(node,
 				"qcom,dsi-default-panel", 0);
@@ -6280,6 +6306,11 @@ int dsi_display_dev_probe(struct platform_device *pdev)
 			DSI_INFO("%s default panel not found\n", display->display_type);
 	}
 
+#ifdef MI_DISPLAY_MODIFY
+	/* the boot loader picked the dummy panel: no known panel was found */
+	if (!strcmp(boot_disp->name, "qcom,mdss_dsi_panel_o19a_dummy_lcd"))
+		mi_disp_mievent_str(MI_EVENT_PANEL_RECOGNIZE_ERR);
+#endif
 	boot_disp->node = pdev->dev.of_node;
 	boot_disp->disp = display;
 
@@ -6293,8 +6324,12 @@ int dsi_display_dev_probe(struct platform_device *pdev)
 
 	if (!dsi_display_validate_res(display)) {
 		rc = -EPROBE_DEFER;
-		DSI_ERR("resources required for display probe not present: rc=%d\n", rc);
-		goto end;
+#ifdef MI_DISPLAY_MODIFY
+		mi_disp_mievent_str(MI_EVENT_PANEL_HW_RESOURCE_GET_FAILED);
+#endif
+		DSI_ERR("resources required for display probe not present: \
+				rc=%d,panel-type=%s\n", rc, display->display_type);
+		/* the stock module has no "goto end" here: it reports the error and goes on */
 	}
 
 	/* initialize display in firmware callback */
@@ -7282,6 +7317,14 @@ int dsi_display_restore_bit_clk(struct dsi_display *display, struct dsi_display_
 	mode->timing.clk_rate_hz = clk_rate_hz;
 	mode->priv_info->clk_rate_hz = clk_rate_hz;
 
+
+
+
+
+
+
+
+
 	SDE_EVT32(clk_rate_hz, display->cached_clk_rate, display->dyn_bit_clk);
 	DSI_DEBUG("clk_rate_hz:%u, cached_clk_rate:%u, dyn_bit_clk:%u\n",
 			clk_rate_hz, display->cached_clk_rate, display->dyn_bit_clk);
@@ -8117,6 +8160,9 @@ error_ctrl_deinit:
 error_ctrl_clk_off:
 	(void)dsi_display_clk_ctrl(display->dsi_clk_handle,
 			DSI_CORE_CLK, DSI_CLK_OFF);
+#ifdef MI_DISPLAY_MODIFY
+	mi_disp_mievent_str(MI_EVENT_DSI_ERROR);
+#endif
 error:
 	return rc;
 }
@@ -8562,6 +8608,9 @@ error_phy_disable:
 error_ctrl_clk_off:
 	(void)dsi_display_clk_ctrl(display->dsi_clk_handle,
 			DSI_CORE_CLK, DSI_CLK_OFF);
+#ifdef MI_DISPLAY_MODIFY
+	mi_disp_mievent_str(MI_EVENT_DSI_ERROR);
+#endif
 error_panel_post_unprep:
 	(void)dsi_panel_post_unprepare(display->panel);
 error:

@@ -12,6 +12,10 @@
 #include "sde_kms.h"
 #include "sde_fence.h"
 
+#ifdef MI_DISPLAY_MODIFY
+#include "mi_disp_event.h"
+#endif
+
 #define TIMELINE_VAL_LENGTH		128
 #define SPEC_FENCE_FLAG_FENCE_ARRAY	0x10
 #define SPEC_FENCE_FLAG_ARRAY_BIND	0x11
@@ -94,7 +98,6 @@ int sde_hw_fence_init(struct sde_hw_ctl *hw_ctl, bool use_dpu_ipcc)
 
 	if (!hw_ctl)
 		return -EINVAL;
-
 	ctl_id = hw_ctl->idx - CTL_0;
 	if (ctl_id >= SDE_HW_FENCE_CLIENT_MAX || ctl_id < 0) {
 		SDE_ERROR("unexpected ctl_id:%d\n", ctl_id);
@@ -889,6 +892,9 @@ void sde_fence_signal(struct sde_fence_context *ctx, ktime_t ts,
 		enum sde_fence_event fence_event, struct sde_hw_ctl *hw_ctl)
 {
 	unsigned long flags;
+#ifdef MI_DISPLAY_MODIFY
+	struct mi_event_info mi_event = {0};
+#endif
 
 	if (!ctx) {
 		SDE_ERROR("invalid ctx, %pK\n", ctx);
@@ -919,11 +925,19 @@ void sde_fence_signal(struct sde_fence_context *ctx, ktime_t ts,
 		SDE_DEBUG("fence_signal:done count:%d commit count:%d\n",
 					ctx->done_count, ctx->commit_count);
 	} else {
+#ifdef MI_DISPLAY_MODIFY
+		mi_event.event_type = MI_EVENT_FENCE_SIGNAL_ERR;
+		mi_event.event_type_param1 = ctx->done_count;
+		mi_event.event_type_param2 = ctx->commit_count;
+#endif
 		SDE_ERROR("extra signal attempt! done count:%d commit:%d\n",
 					ctx->done_count, ctx->commit_count);
 		SDE_EVT32(ctx->drm_id, ctx->done_count, ctx->commit_count,
 			ktime_to_us(ts), fence_event, SDE_EVTLOG_FATAL);
 		spin_unlock_irqrestore(&ctx->lock, flags);
+#ifdef MI_DISPLAY_MODIFY
+		mi_disp_mievent_int(MI_DISP_PRIMARY, &mi_event);
+#endif
 		return;
 	}
 	spin_unlock_irqrestore(&ctx->lock, flags);

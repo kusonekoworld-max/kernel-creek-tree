@@ -1160,9 +1160,7 @@ static bool _sde_rm_check_lm_and_get_connected_blks(
 		struct sde_rm_hw_blk *primary_lm)
 {
 	const struct sde_lm_cfg *lm_cfg = to_sde_hw_mixer(lm->hw)->cap;
-	/* creek: the published tree never assigns pp_cfg; _sde_rm_reserve_pp
-	 * reassigns it from the found pp, so the value passed here is unused. */
-	const struct sde_pingpong_cfg *pp_cfg = NULL;
+	const struct sde_pingpong_cfg *pp_cfg;
 	bool ret, is_conn_primary, is_conn_secondary;
 	u32 lm_primary_pref, lm_secondary_pref, cwb_pref, dcwb_pref;
 

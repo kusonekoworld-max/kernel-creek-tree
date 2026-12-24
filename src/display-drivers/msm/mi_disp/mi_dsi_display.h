@@ -1,41 +1,151 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * mi_dsi_display.h -- reconstructed from msm_drm.ko.
- *
- * The published tree calls 7 functions from this header and declares one struct by pointer.
- * [BIN] mi_get_primary_dsi_display() returns a struct dsi_display *; mi_get_disp_id() is a
- * strncmp against "primary" (decompiled verbatim below, 1 line of logic).
+ * Copyright (c) 2020, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2020 XiaoMi, Inc. All rights reserved.
  */
-#ifndef __MI_DSI_DISPLAY_H
-#define __MI_DSI_DISPLAY_H
 
-#include <linux/types.h>
-#include <drm/mi_disp.h> /* mi_mode_info */
+#ifndef _MI_DSI_DISPLAY_H_
+#define _MI_DSI_DISPLAY_H_
 
-#include "mi_disp_config.h"
+#include "msm_drv.h"
+#include "sde_kms.h"
+#include "dsi_display.h"
 
-struct dsi_display;
-struct dsi_panel;
+#include "mi_disp_feature.h"
+#include "mi_disp_print.h"
 
-/* [BIN] decompiled: return strncmp(connector_name, "primary", 7) != 0;  */
-bool mi_get_disp_id(const char *display_name);
+struct dsi_read_info {
+	bool is_read_sucess;
+	u32 rx_len;
+	u8 rx_buf[256];
+};
 
-struct dsi_display *mi_get_primary_dsi_display(void);
-char *mi_dsi_display_get_cmdline_panel_info(struct dsi_display *display);
-int mi_dsi_display_esd_irq_ctrl(struct dsi_display *display, bool enable);
-int mi_dsi_display_wakeup_pending_doze_work(struct dsi_display *display);
-bool mi_dsi_display_ramdump_support(void);
+static inline struct sde_kms *dsi_display_get_kms(struct dsi_display *display)
+{
+	struct msm_drm_private *priv;
+
+	if (!display || !display->drm_dev || !display->drm_dev->dev_private) {
+		DISP_ERROR("invalid dsi_display ptr\n");
+		return NULL;
+	}
+
+	priv = display->drm_dev->dev_private;
+	if (!priv->kms) {
+		DISP_ERROR("invalid kms\n");
+		return NULL;
+	}
+
+	return to_sde_kms(priv->kms);
+}
+
+int mi_dsi_display_cmd_read_locked(struct dsi_display *display,
+			      struct dsi_cmd_desc cmd, u8 *rx_buf, u32 rx_len);
+
+int mi_dsi_display_cmd_read(struct dsi_display *display,
+			      struct dsi_cmd_desc cmd, u8 *rx_buf, u32 rx_len);
+
+char *get_display_power_mode_name(int power_mode);
+
+int mi_get_disp_id(const char *display_type);
+
+struct dsi_display * mi_get_primary_dsi_display(void);
+
+struct dsi_display * mi_get_secondary_dsi_display(void);
+
+int mi_dsi_display_set_disp_param(void *display,
+			struct disp_feature_ctl *ctl);
+
+int mi_dsi_display_get_disp_param(void *display,
+			struct disp_feature_ctl *ctl);
+
+ssize_t mi_dsi_display_show_disp_param(void *display,
+			char *buf, size_t size);
+
+int mi_dsi_display_write_dsi_cmd(void *display,
+			struct dsi_cmd_rw_ctl *ctl);
+
+int mi_dsi_display_read_dsi_cmd(void *display,
+			struct dsi_cmd_rw_ctl *ctl);
+
+int mi_dsi_display_set_mipi_rw(void *display,
+			char *buf);
+
+ssize_t mi_dsi_display_show_mipi_rw(void *display,
+			char *buf, size_t size);
+
+ssize_t mi_dsi_display_read_panel_info(void *display,
+			char *buf, size_t size);
+
+ssize_t mi_dsi_display_read_wp_info(void *display,
+			char *buf, size_t size);
+
+ssize_t mi_dsi_display_read_gray_scale_info(void *display,
+			char *buf, size_t size);
+
+ssize_t mi_dsi_display_read_panel_build_id_info(void *display,
+                        char *buf, size_t size);
+
 int mi_dsi_display_read_panel_build_id(struct dsi_display *display);
-int mi_dsi_display_read_panel_build_id_info(struct dsi_display *display);
-int mi_dsi_display_read_panel_info(struct dsi_display *display);
 
-/*
- * struct mi_mode_info -- what mi_sde_connector_state_get_mi_mode_info() copies out.
- * [BIN] the function takes (state, out*) and the caller passes a pointer to this; the binary
- * stores 2 x u32 and 1 x u64 into it (offsets +0, +4, +8).
- */
+int mi_dsi_display_get_fps(void *display, struct disp_fps_info *fps_info);
 
-int mi_sde_connector_state_get_mi_mode_info(void *connector_state,
-					    struct mi_mode_info *info);
+int mi_dsi_display_set_doze_brightness(void *display,
+			u32 doze_brightness);
 
-#endif /* __MI_DSI_DISPLAY_H */
+int mi_dsi_display_get_doze_brightness(void *display,
+			u32 *doze_brightness);
+
+int mi_dsi_display_get_brightness(void *display,
+			u32 *brightness);
+
+int mi_dsi_display_write_dsi_cmd_set(void *display, int type);
+
+ssize_t mi_dsi_display_show_dsi_cmd_set_type(void *display,
+			char *buf, size_t size);
+
+int mi_dsi_display_set_brightness_clone(void *display,
+			u32 brightness_clone);
+
+int mi_dsi_display_get_brightness_clone(void *display,
+			u32 *brightness_clone);
+
+
+int mi_dsi_display_get_max_brightness_clone(void *display,
+			u32 *max_brightness_clone);
+
+ssize_t mi_dsi_display_get_hw_vsync_info(void *display,
+			char *buf, size_t size);
+
+ssize_t mi_dsi_display_read_cell_id(void *display,
+			char *buf, size_t size);
+int mi_dsi_display_set_disp_count(void *display, char *buf);
+
+int mi_dsi_display_get_disp_count(void *display,
+			char *buf, size_t size);
+
+int mi_dsi_display_esd_irq_ctrl(struct dsi_display *display,
+			bool enable);
+
+int mi_dsi_display_read_gamma_ctrl(struct dsi_display *display);
+
+int mi_dsi_panel_read_lhbm_gamma_param_locked(struct dsi_display *display);
+
+void mi_dsi_display_wakeup_pending_doze_work(struct dsi_display *display);
+
+int mi_dsi_display_check_flatmode_status(void *display, bool *status);
+
+bool mi_dsi_display_ramdump_support(void);
+
+int mi_dsi_panel_set_dbi_by_temp_bl(struct dsi_panel *panel, u32 bl_lvl);
+
+int mi_display_pm_suspend_delayed_work(struct dsi_display *display);
+
+int mi_display_powerkey_callback(int status);
+
+int mi_dsi_display_set_count_info(void *display,
+			struct disp_count_info *count_info);
+
+int mi_dsi_display_cmd_write_locked(struct dsi_display *display, struct dsi_panel_cmd_set *cmd_sets);
+
+int mi_dsi_display_cmd_write(struct dsi_display *display, struct dsi_panel_cmd_set *cmd_sets);
+#endif /*_MI_DSI_DISPLAY_H_*/

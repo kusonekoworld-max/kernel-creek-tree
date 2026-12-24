@@ -32,6 +32,10 @@
 #include "msm_mmu.h"
 #include "sde_dbg.h"
 
+#ifdef MI_DISPLAY_MODIFY
+#include "mi_disp_event.h"
+#endif
+
 #define GUARD_BYTES (BIT(8) - 1)
 #define ALIGNED_OFFSET (U32_MAX & ~(GUARD_BYTES))
 
@@ -347,6 +351,9 @@ dma_addr_t msm_gem_get_dma_addr(struct drm_gem_object *obj)
 {
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
 	struct sg_table *sgt;
+#ifdef MI_DISPLAY_MODIFY
+	struct mi_event_info mi_event = {0};
+#endif
 
 	if (!msm_obj->sgt) {
 		sgt = dma_buf_map_attachment(obj->import_attach,
@@ -354,6 +361,11 @@ dma_addr_t msm_gem_get_dma_addr(struct drm_gem_object *obj)
 		if (IS_ERR_OR_NULL(sgt)) {
 			DRM_ERROR("dma_buf_map_attachment failure, err=%ld\n",
 					PTR_ERR(sgt));
+#ifdef MI_DISPLAY_MODIFY
+			mi_event.event_type = MI_EVENT_DMA_BUF_ALLOCATE_FAILED;
+			mi_event.event_type_param1 = PTR_ERR(sgt);
+			mi_disp_mievent_int(MI_DISP_PRIMARY, &mi_event);
+#endif
 			return 0;
 		}
 		msm_obj->sgt = sgt;
@@ -1140,6 +1152,9 @@ int msm_gem_delayed_import(struct drm_gem_object *obj)
 	struct sg_table *sgt;
 	struct msm_gem_object *msm_obj;
 	int ret = 0;
+#ifdef MI_DISPLAY_MODIFY
+	struct mi_event_info mi_event = {0};
+#endif
 
 	if (!obj) {
 		DRM_ERROR("NULL drm gem object\n");
@@ -1163,6 +1178,11 @@ int msm_gem_delayed_import(struct drm_gem_object *obj)
 	sgt = dma_buf_map_attachment(attach, DMA_BIDIRECTIONAL);
 	if (IS_ERR(sgt)) {
 		ret = PTR_ERR(sgt);
+#ifdef MI_DISPLAY_MODIFY
+		mi_event.event_type = MI_EVENT_DMA_BUF_ALLOCATE_FAILED;
+		mi_event.event_type_param1 = PTR_ERR(sgt);
+		mi_disp_mievent_int(MI_DISP_PRIMARY, &mi_event);
+#endif
 		DRM_ERROR("dma_buf_map_attachment failure, err=%d\n",
 				ret);
 		goto fail_import;

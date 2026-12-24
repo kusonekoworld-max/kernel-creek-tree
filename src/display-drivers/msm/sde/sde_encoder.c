@@ -47,6 +47,10 @@
 #include "sde_fence.h"
 #include "../dsi/dsi_drm.h"
 
+#ifdef MI_DISPLAY_MODIFY
+#include "mi_disp_event.h"
+#endif
+
 #define SDE_DEBUG_ENC(e, fmt, ...) SDE_DEBUG("enc%d " fmt,\
 		(e) ? (e)->base.base.id : -1, ##__VA_ARGS__)
 
@@ -145,7 +149,6 @@ void sde_encoder_uidle_enable(struct drm_encoder *drm_enc, bool enable)
 	sde_enc = to_sde_encoder_virt(drm_enc);
 	for (i = 0; i < sde_enc->num_phys_encs; i++) {
 		struct sde_encoder_phys *phys = sde_enc->phys_encs[i];
-
 		if (phys && phys->hw_ctl && phys->hw_ctl->ops.uidle_enable) {
 			if (enable)
 				SDE_EVT32(DRMID(drm_enc), enable);
@@ -5623,6 +5626,11 @@ int sde_encoder_wait_for_event(struct drm_encoder *drm_enc,
 	struct sde_encoder_virt *sde_enc = NULL;
 	int i, ret = 0;
 	char atrace_buf[32];
+#ifdef MI_DISPLAY_MODIFY
+	struct sde_connector *c_conn;
+	struct dsi_display *dsi_display;
+	struct mi_event_info mi_event = {0};
+#endif
 
 	if (!drm_enc) {
 		SDE_ERROR("invalid encoder\n");
@@ -5662,6 +5670,24 @@ int sde_encoder_wait_for_event(struct drm_encoder *drm_enc,
 			if (ret) {
 				SDE_ERROR_ENC(sde_enc, "intf_type:%d, event:%d i:%d, failed:%d\n",
 						sde_enc->disp_info.intf_type, event, i, ret);
+#ifdef MI_DISPLAY_MODIFY
+				if (event == MSM_ENC_VBLANK && sde_enc->disp_info.intf_type == DRM_MODE_CONNECTOR_DSI) {
+					c_conn = to_sde_connector(phys->connector);
+					dsi_display = c_conn->display;
+					if (dsi_display) {
+
+						SDE_ERROR("[%s] wait for vblank failed!\n", dsi_display->name);
+						if (!c_conn->panel_dead) {
+							mi_event.event_type = MI_EVENT_RD_PTR_TIMEOUT;
+							if (!strcmp(dsi_display->panel->type, "primary")) {
+								mi_disp_mievent_int(MI_DISP_PRIMARY, &mi_event);
+							} else {
+								mi_disp_mievent_int(MI_DISP_SECONDARY, &mi_event);
+							}
+						}
+					}
+				}
+#endif
 				SDE_EVT32(DRMID(drm_enc), sde_enc->disp_info.intf_type, event,
 						i, ret, SDE_EVTLOG_ERROR);
 				return ret;

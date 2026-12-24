@@ -10,6 +10,10 @@
 #include "dsi_clk.h"
 #include "dsi_defs.h"
 
+#ifdef MI_DISPLAY_MODIFY
+#include "mi_disp_event.h"
+#endif
+
 struct dsi_core_clks {
 	struct dsi_core_clk_info clks;
 };
@@ -1284,6 +1288,9 @@ int dsi_display_clk_ctrl(void *handle,
 	u32 clk_type, u32 clk_state)
 {
 	int rc = 0;
+#ifdef MI_DISPLAY_MODIFY
+	struct mi_event_info mi_event = {0};
+#endif
 
 	if ((!handle) || (clk_type > DSI_ALL_CLKS) ||
 			(clk_state > DSI_CLK_EARLY_GATE)) {
@@ -1293,8 +1300,14 @@ int dsi_display_clk_ctrl(void *handle,
 
 	mutex_lock(&dsi_mngr_clk_mutex);
 	rc = dsi_clk_req_state(handle, clk_type, clk_state);
-	if (rc)
+	if (rc) {
+#ifdef MI_DISPLAY_MODIFY
+		mi_event.event_type = MI_EVENT_CLOCK_ERR;
+		mi_event.event_type_param1 = rc;
+		mi_disp_mievent_int(MI_DISP_PRIMARY, &mi_event);
+#endif
 		DSI_ERR("failed set clk state, rc = %d\n", rc);
+	}
 	mutex_unlock(&dsi_mngr_clk_mutex);
 
 	return rc;

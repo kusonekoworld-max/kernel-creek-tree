@@ -284,8 +284,25 @@ msm_drm-$(CONFIG_DRM_MSM) += msm_atomic.o \
 			     msm_smmu.o \
 			     msm_prop.o
 
-msm_drm-$(CONFIG_DRM_MSM) += mi_disp/mi_disp_layer.o \
-			     mi_disp/mi_disp_layer_head.o \
+msm_drm-$(CONFIG_DRM_MSM) += mi_disp/mi_disp_core.o \
+			     mi_disp/mi_disp_feature.o \
+			     mi_disp/mi_disp_sysfs.o \
+			     mi_disp/mi_disp_file.o \
+			     mi_disp/mi_disp_print.o \
+			     mi_disp/mi_disp_procfs.o \
+			     mi_disp/mi_disp_debugfs.o \
+			     mi_disp/mi_disp_log.o \
+			     mi_disp/mi_disp_flatmode.o\
+			     mi_disp/mi_disp_parser.o \
+			     mi_disp/mi_dsi_display.o \
+			     mi_disp/mi_dsi_panel.o \
+			     mi_disp/mi_sde_crtc.o \
+			     mi_disp/mi_sde_encoder.o \
+			     mi_disp/mi_sde_connector.o \
+			     mi_disp/mi_dsi_panel_count.o \
+			     mi_disp/mi_hwconf_manager.o \
+			     mi_disp/mi_kernel_timer.o \
+			     mi_disp/mi_disp_event.o \
 
 
 CDEFINES += -DBUILD_TIMESTAMP=\"$(shell date -u +'%Y-%m-%dT%H:%M:%SZ')\"

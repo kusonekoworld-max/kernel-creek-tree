@@ -32,6 +32,10 @@
 #include "msm_mmu.h"
 #include "sde_dbg.h"
 
+#ifdef MI_DISPLAY_MODIFY
+#include "mi_disp_event.h"
+#endif
+
 struct msm_smmu_client {
 	struct device *dev;
 	const char *compat;
@@ -452,11 +456,19 @@ static int msm_smmu_fault_handler(struct iommu_domain *domain,
 {
 	struct msm_smmu_client *client;
 	int rc = -EINVAL;
+#ifdef MI_DISPLAY_MODIFY
+	struct mi_event_info mi_event = {0};
+#endif
 
 	if (!token) {
 		DRM_ERROR("Error: token is NULL\n");
 		return -EINVAL;
 	}
+
+#ifdef MI_DISPLAY_MODIFY
+	mi_event.event_type = MI_EVENT_SMMU_FAULT;
+	mi_disp_mievent_int(MI_DISP_PRIMARY, &mi_event);
+#endif
 
 	client = (struct msm_smmu_client *)token;
 

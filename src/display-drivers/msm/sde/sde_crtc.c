@@ -34,6 +34,10 @@
 #include "sde_hw_ctl.h"
 #include "sde_hw_dspp.h"
 #include "sde_crtc.h"
+
+#ifdef MI_DISPLAY_MODIFY
+#include "mi_disp_event.h"
+#endif
 #include "sde_plane.h"
 #include "sde_hw_util.h"
 #include "sde_hw_catalog.h"
@@ -134,7 +138,6 @@ static void sde_cp_crtc_apply_noise(struct drm_crtc *crtc,
 static inline struct sde_kms *_sde_crtc_get_kms(struct drm_crtc *crtc)
 {
 	struct msm_drm_private *priv;
-
 	if (!crtc || !crtc->dev || !crtc->dev->dev_private) {
 		SDE_ERROR("invalid crtc\n");
 		return NULL;
@@ -3069,6 +3072,9 @@ static void sde_crtc_frame_event_work(struct kthread_work *work)
 	struct sde_kms *sde_kms;
 	unsigned long flags;
 	bool in_clone_mode = false;
+#ifdef MI_DISPLAY_MODIFY
+	struct mi_event_info mi_event = {0};
+#endif
 
 	if (!work) {
 		SDE_ERROR("invalid work handle\n");
@@ -3105,6 +3111,11 @@ static void sde_crtc_frame_event_work(struct kthread_work *work)
 					| SDE_ENCODER_FRAME_EVENT_DONE))) {
 		if (atomic_read(&sde_crtc->frame_pending) < 1) {
 			/* this should not happen */
+#ifdef MI_DISPLAY_MODIFY
+			mi_event.event_type = MI_EVENT_INVALID_FRAME_PENDING;
+			mi_event.event_type_param1 = atomic_read(&sde_crtc->frame_pending);
+			mi_disp_mievent_int(MI_DISP_PRIMARY, &mi_event);
+#endif
 			SDE_ERROR("crtc%d ts:%lld invalid frame_pending:%d\n",
 					crtc->base.id,
 					ktime_to_ns(fevent->ts),
@@ -7982,6 +7993,7 @@ struct drm_crtc *sde_crtc_init(struct drm_device *dev, struct drm_plane *plane)
 	crtc = &sde_crtc->base;
 	crtc->dev = dev;
 
+
 	mutex_init(&sde_crtc->crtc_lock);
 	spin_lock_init(&sde_crtc->spin_lock);
 	spin_lock_init(&sde_crtc->fevent_spin_lock);
@@ -7994,7 +8006,6 @@ struct drm_crtc *sde_crtc_init(struct drm_device *dev, struct drm_plane *plane)
 	sde_crtc->fps_info.fps_periodic_duration = DEFAULT_FPS_PERIOD_1_SEC;
 	sde_crtc->fps_info.time_buf = kmalloc_array(MAX_FRAME_COUNT,
 			sizeof(ktime_t), GFP_KERNEL);
-
 	if (!sde_crtc->fps_info.time_buf)
 		SDE_ERROR("invalid buffer\n");
 	else
