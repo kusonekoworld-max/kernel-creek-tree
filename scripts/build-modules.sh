@@ -15,12 +15,15 @@ S=$(cd "${SRC:-$HERE/../src}" && pwd); K=$(cd "${KSRC:-$S/kernel}" && pwd); O=$(
 TC=${TC:-$HERE/../toolchains/clang-r450784e/bin}; export PATH=$TC:$PATH:/usr/sbin; J=${J:-$(nproc)}; L=${LOGS:-$O/module-logs}; mkdir -p "$L"
 [ -f "$O/Module.symvers" ] || { echo "no finished kernel build in $O"; exit 1; }
 command -v clang >/dev/null && [ -x "$TC/clang" ] || { echo "toolchain missing: $TC/clang"; exit 1; }
+# Style warnings that newer compilers add and the vendor's own -Werror turns into errors. They stay visible as warnings; the stock compiler does not know some of them.
+NOERR=""; for w in strict-prototypes implicit-enum-enum-cast deprecated-non-prototype enum-compare-conditional unused-but-set-variable unused-but-set-parameter void-pointer-to-enum-cast default-const-init-var-unsafe default-const-init-field-unsafe; do
+  echo 'int x;' | clang -Werror -W$w -x c -c -o /dev/null - 2>/dev/null && NOERR+=" -Wno-error=$w"; done
 WANT=" $* "; SKIP=" ${SKIP:-} "; FAILED=(); DONE=" "
 b(){ # name dir [make vars]
   local n=$1 d=$2; shift 2; [ "$WANT" != "  " ] && [[ $WANT != *" $n "* ]] && return; [[ $SKIP == *" $n "* ]] && { echo "SKIP  $n"; return; }; DONE+="$n "
   [ -d "$d" ] || { echo "FAIL  $n (no source: $d)"; FAILED+=("$n"); return; }
   find -H "$d" -name '*.ko' -delete            # our own outputs: a failed link must not leave an old module behind
-  nice make -C "$K" O="$O" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- -j"$J" M="$d" KCFLAGS="-D__ANDROID_COMMON_KERNEL__ ${INC:-}" "$@" modules >"$L/$n.log" 2>&1
+  nice make -C "$K" O="$O" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- -j"$J" M="$d" KCFLAGS="-D__ANDROID_COMMON_KERNEL__$NOERR ${INC:-}" "$@" modules >"$L/$n.log" 2>&1
   local rc=$? ko; ko=$(find -H "$d" -name '*.ko' -printf '%f ')
   if [ $rc = 0 ] && [ -n "$ko" ]; then echo "ok    $n: $ko"; else echo "FAIL  $n rc=$rc (see $L/$n.log)"; grep -hE 'error:|ERROR:|undefined!|No rule' "$L/$n.log" | head -5; FAILED+=("$n"); fi; }
 I=$S/dataipa/drivers/platform/msm; X=$S/xiaomi-hw
