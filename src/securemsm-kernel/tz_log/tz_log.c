@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2023-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #define pr_fmt(fmt) "%s:[%s][%d]: " fmt, KBUILD_MODNAME, __func__, __LINE__
@@ -27,6 +27,7 @@
 #if IS_ENABLED(CONFIG_MSM_TMECOM_QMP)
 #include <linux/tmelog.h>
 #endif
+#include <linux/pm.h>
 
 /* QSEE_LOG_BUF_SIZE = 32K */
 #define QSEE_LOG_BUF_SIZE 0x8000
@@ -437,7 +438,6 @@ struct tzdbg {
 	bool is_full_encrypted_tz_logs_enabled;
 	int tz_diag_minor_version;
 	int tz_diag_major_version;
-	struct mutex lock;
 };
 
 struct tzbsp_encr_log_t {
@@ -484,6 +484,7 @@ static struct tzdbg_log_t *g_qsee_log;
 static struct tzdbg_log_v2_t *g_qsee_log_v2;
 static dma_addr_t coh_pmem;
 static uint32_t debug_rw_buf_size;
+static bool restore_from_hibernation;
 static uint32_t display_buf_size;
 static uint32_t qseelog_buf_size;
 static phys_addr_t disp_buf_paddr;
@@ -1066,6 +1067,16 @@ static int _disp_tz_log_stats(size_t count)
 	struct tzdbg_log_v2_t *log_v2_ptr;
 	struct tzdbg_log_t *log_ptr;
 
+	/* wrap and offset are initialized to zero since tz is coldboot
+	 * during restoration from hibernation.the reason to initialise
+	 * the wrap and offset to zero since it contains previous boot
+	 * values and which are invalid now.
+	 */
+	if (restore_from_hibernation) {
+		log_start.wrap = log_start.offset = 0;
+		log_start_v2.wrap = log_start_v2.offset = 0;
+		return 0;
+	}
 	log_ptr = (struct tzdbg_log_t *)((unsigned char *)tzdbg.diag_buf +
 			tzdbg.diag_buf->ring_off -
 			offsetof(struct tzdbg_log_t, log_buf));
@@ -1150,20 +1161,24 @@ static int _disp_qsee_log_stats(size_t count)
 	static struct tzdbg_log_pos_t log_start = {0};
 	static struct tzdbg_log_pos_v2_t log_start_v2 = {0};
 
-	int ret = 0;
-	mutex_lock(&(tzdbg.lock));
-	if (!tzdbg.is_enlarged_buf) {
-		ret = _disp_log_stats(g_qsee_log, &log_start,
+	/* wrap and offset are initialized to zero since tz is coldboot
+	 * during restoration from hibernation. The reason to initialise
+	 * the wrap and offset to zero since it contains previous values
+	 * and which are invalid now.
+	 */
+	if (restore_from_hibernation) {
+		log_start.wrap = log_start.offset = 0;
+		log_start_v2.wrap = log_start_v2.offset = 0;
+		return 0;
+	}
+	if (!tzdbg.is_enlarged_buf)
+		return _disp_log_stats(g_qsee_log, &log_start,
 			QSEE_LOG_BUF_SIZE - sizeof(struct tzdbg_log_pos_t),
 			count, TZDBG_QSEE_LOG);
 
-	} else {
-		ret = _disp_log_stats_v2(g_qsee_log_v2, &log_start_v2,
+	return _disp_log_stats_v2(g_qsee_log_v2, &log_start_v2,
 		QSEE_LOG_BUF_SIZE_V2 - sizeof(struct tzdbg_log_pos_v2_t),
 		count, TZDBG_QSEE_LOG);
-	}
-	mutex_unlock(&(tzdbg.lock));
-	return ret;
 }
 
 static int _disp_hyp_general_stats(size_t count)
@@ -1341,7 +1356,6 @@ static ssize_t tzdbg_fs_read_encrypted(int tz_id, char __user *buf,
 		return ret;
 	}
 
-	mutex_lock(&(tzdbg.lock));
 	if (!stat->display_len) {
 		if (tz_id == TZDBG_QSEE_LOG)
 			stat->display_len = _disp_encrpted_log_stats(
@@ -1363,7 +1377,6 @@ static ssize_t tzdbg_fs_read_encrypted(int tz_id, char __user *buf,
 				count);
 	stat->display_offset += ret;
 	stat->display_len -= ret;
-	mutex_unlock(&(tzdbg.lock));
 	pr_debug("ret = %d, offset = %d\n", ret, (int)(*offp));
 	pr_debug("display_len = %d, offset = %d\n",
 			stat->display_len, stat->display_offset);
@@ -1613,7 +1626,7 @@ static int  tzdbg_fs_init(struct platform_device *pdev)
 	platform_set_drvdata(pdev, dent_dir);
 	return 0;
 err:
-	remove_proc_entry(TZDBG_DIR_NAME, NULL);
+	remove_proc_subtree(TZDBG_DIR_NAME, NULL);
 
 	return rc;
 }
@@ -1624,7 +1637,7 @@ static void tzdbg_fs_exit(struct platform_device *pdev)
 
 	dent_dir = platform_get_drvdata(pdev);
 	if (dent_dir)
-		remove_proc_entry(TZDBG_DIR_NAME, NULL);
+		remove_proc_subtree(TZDBG_DIR_NAME, NULL);
 }
 
 static int __update_hypdbg_base(struct platform_device *pdev,
@@ -1924,8 +1937,6 @@ static int tz_log_probe(struct platform_device *pdev)
 		ret = -ENOMEM;
 		goto exit_free_encr_log_buf;
 	}
-	/* init tzdbg lock */
-	mutex_init(&(tzdbg.lock));
 
 	if (tzdbg_fs_init(pdev))
 		goto exit_free_disp_buf;
@@ -1956,6 +1967,55 @@ static int tz_log_remove(struct platform_device *pdev)
 	return 0;
 }
 
+#ifdef CONFIG_PM
+static int tz_log_freeze(struct device *dev)
+{
+	/* This Boolean variable is maintained to initialise the ring buffer
+	 * log pointer to zero during restoration from hibernation
+	 */
+	restore_from_hibernation = true;
+	if (g_qsee_log)
+	dma_free_coherent(dev, QSEE_LOG_BUF_SIZE, (void *)g_qsee_log,
+				coh_pmem);
+	if (!tzdbg.is_encrypted_log_enabled)
+		qtee_shmbridge_deregister(qseelog_shmbridge_handle);
+	return 0;
+}
+
+static int tz_log_restore(struct device *dev)
+{
+	/* ring buffer log pointer needs to be re initialized
+	 * during restoration from hibernation.
+	 */
+	if (restore_from_hibernation) {
+		_disp_tz_log_stats(0);
+		_disp_qsee_log_stats(0);
+	}
+	/* Register the log bugger at TZ during hibernation resume.
+	 * After hibernation the log buffer is with HLOS as TZ encountered
+	 * a coldboot sequence.
+	 */
+	tzdbg_register_qsee_log_buf(to_platform_device(dev));
+	/* This is set back to zero after successful restoration
+	 * from hibernation.
+	 */
+	restore_from_hibernation = false;
+
+	return 0;
+}
+
+static const struct dev_pm_ops tz_log_pmops = {
+	.freeze = tz_log_freeze,
+	.restore = tz_log_restore,
+	.thaw = tz_log_restore,
+};
+
+#define TZ_LOG_PMOPS (&tz_log_pmops)
+
+#else
+#define TZ_LOG_PMOPS NULL
+#endif
+
 static const struct of_device_id tzlog_match[] = {
 	{.compatible = "qcom,tz-log"},
 	{}
@@ -1968,6 +2028,7 @@ static struct platform_driver tz_log_driver = {
 		.name = "tz_log",
 		.of_match_table = tzlog_match,
 		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
+		.pm = TZ_LOG_PMOPS,
 	},
 };
 

@@ -358,7 +358,7 @@ static int ipa3_nat_ipv6ct_init_device(
 		goto bail;
 	}
 
-	strscpy(dev->name, name, IPA_DEV_NAME_MAX_LEN);
+	strlcpy(dev->name, name, IPA_DEV_NAME_MAX_LEN);
 
 	dev->class = class_create(THIS_MODULE, name);
 

@@ -9,16 +9,16 @@
 
 #if defined(RMNET_LA_PLATFORM)
 	#ifdef CONFIG_ARCH_KHAJE
-		#define TRACE_INCLUDE_PATH ../../../datarmnet/core
+		#define TRACE_INCLUDE_PATH .
 	#else
-		#define TRACE_INCLUDE_PATH ../../../datarmnet/core
+		#define TRACE_INCLUDE_PATH .
 	#endif
 #elif defined(__arch_um__)
-	#define TRACE_INCLUDE_PATH ../../datarmnet/core
+	#define TRACE_INCLUDE_PATH .
 #elif defined(RMNET_TRACE_INCLUDE_LE)
-	#define TRACE_INCLUDE_PATH ../../../../../../../datarmnet/core
+	#define TRACE_INCLUDE_PATH .
 #else
-	#define TRACE_INCLUDE_PATH ../../../../../../../src/datarmnet/core
+	#define TRACE_INCLUDE_PATH .
 #endif /* defined(RMNET_LA_PLATFORM) */
 
 #define TRACE_INCLUDE_FILE wda

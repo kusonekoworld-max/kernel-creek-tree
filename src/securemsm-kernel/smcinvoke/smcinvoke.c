@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #define pr_fmt(fmt) "smcinvoke: %s: " fmt, __func__
@@ -68,7 +68,7 @@
 #define TZCB_ERR_RATELIMIT_BURST		1
 
 //print tzcb err per sec
-#define tzcb_err_ratelimited(fmt, ...) 	do {		\
+#define smci_err_ratelimited(fmt, ...) 	do {		\
 	static DEFINE_RATELIMIT_STATE(_rs, 		\
 			TZCB_ERR_RATELIMIT_INTERVAL,	\
 			TZCB_ERR_RATELIMIT_BURST);	\
@@ -194,6 +194,9 @@ static bool legacy_smc_call;
 static int invoke_cmd;
 
 static long smcinvoke_ioctl(struct file *, unsigned int, unsigned long);
+#ifdef CONFIG_COMPAT
+static long smcinvoke_compat_ioctl(struct file *, unsigned int, unsigned long);
+#endif
 static int smcinvoke_open(struct inode *, struct file *);
 static int smcinvoke_release(struct inode *, struct file *);
 static int release_cb_server(uint16_t);
@@ -201,7 +204,9 @@ static int release_cb_server(uint16_t);
 static const struct file_operations g_smcinvoke_fops = {
 	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= smcinvoke_ioctl,
-	.compat_ioctl	= smcinvoke_ioctl,
+#ifdef CONFIG_COMPAT
+	.compat_ioctl	= smcinvoke_compat_ioctl,
+#endif
 	.open		= smcinvoke_open,
 	.release	= smcinvoke_release,
 };
@@ -232,7 +237,7 @@ struct smcinvoke_msg_hdr {
 struct smcinvoke_tzcb_req {
 	int32_t result;
 	struct smcinvoke_msg_hdr hdr;
-	union smcinvoke_tz_args args[];
+	union smcinvoke_tz_args args[0];
 };
 
 struct smcinvoke_file_data {
@@ -247,7 +252,7 @@ struct smcinvoke_piggyback_msg {
 	uint32_t version;
 	uint32_t op;
 	uint32_t counts;
-	int32_t objs[];
+	int32_t objs[0];
 };
 
 /* Data structure to hold request coming from TZ */
@@ -487,7 +492,7 @@ static void smcinvoke_shmbridge_post_process(void)
 			do {
 				ret = qtee_shmbridge_deregister(handle);
 				if (unlikely(ret)) {
-					pr_err_ratelimited("SHM failed: ret:%d ptr:0x%x h:%#llx\n",
+					smci_err_ratelimited("SHM failed: ret:%d ptr:0x%x h:%#llx\n",
 							ret,
 							dmabuf_to_free,
 							handle);
@@ -524,7 +529,7 @@ static int smcinvoke_release_tz_object(struct qtee_shm *in_shm, struct qtee_shm 
 			&release_handles, context_type, in_shm, out_shm, false);
 	process_piggyback_data(out_buf, SMCINVOKE_TZ_MIN_BUF_SIZE);
 	if (ret) {
-		pr_err_ratelimited("Failed to release object(0x%x), ret:%d\n",
+		smci_err_ratelimited("Failed to release object(0x%x), ret:%d\n",
 				hdr.tzhandle, ret);
 	} else {
 		pr_debug("Released object(0x%x) successfully.\n",
@@ -605,7 +610,7 @@ static void smcinvoke_start_adci_thread(void)
 	do {
 		ret = IClientEnv_adciAccept(adci_rootEnv);
 		if (ret == OBJECT_ERROR_BUSY) {
-			pr_err_ratelimited("Secure side is busy,will retry after 5 ms, retry_count = %d\n",retry_count);
+			smci_err_ratelimited("Secure side is busy,will retry after 5 ms, retry_count = %d\n",retry_count);
 			msleep(SMCINVOKE_INTERFACE_BUSY_WAIT_MS);
 		}
 	} while ((ret == OBJECT_ERROR_BUSY) && (retry_count++ < SMCINVOKE_INTERFACE_MAX_RETRY));
@@ -723,7 +728,7 @@ static void smcinvoke_destroy_kthreads(void)
 		do {
 			ret = IClientEnv_adciShutdown(adci_rootEnv);
 			if (ret == OBJECT_ERROR_BUSY) {
-				pr_err_ratelimited("Secure side is busy,will retry after 5 ms, retry_count = %d\n",retry_count);
+				smci_err_ratelimited("Secure side is busy,will retry after 5 ms, retry_count = %d\n",retry_count);
 				msleep(SMCINVOKE_INTERFACE_BUSY_WAIT_MS);
 			}
 		} while ((ret == OBJECT_ERROR_BUSY) && (retry_count++ < SMCINVOKE_INTERFACE_MAX_RETRY));
@@ -1569,10 +1574,10 @@ static void process_tzcb_req(void *buf, size_t buf_len, struct file **arr_filp)
 		}
 		if (ret == 0) {
 			if (!freezing(current)) {
-				tzcb_err_ratelimited("CBobj timed out waiting on cbtxn :%d,cb-tzhandle:%d, retry:%d, op:%d counts :%d\n",
+				smci_err_ratelimited("CBobj timed out waiting on cbtxn :%d,cb-tzhandle:%d, retry:%d, op:%d counts :%d\n",
 						cb_txn->txn_id,cb_req->hdr.tzhandle, cbobj_retries,
 						cb_req->hdr.op, cb_req->hdr.counts);
-				tzcb_err_ratelimited("CBobj %d timedout pid %x,tid %x, srvr state=%d, srvr id:%u\n",
+				smci_err_ratelimited("CBobj %d timedout pid %x,tid %x, srvr state=%d, srvr id:%u\n",
 						cb_req->hdr.tzhandle, current->pid,
 						current->tgid, srvr_info->state,
 						srvr_info->server_id);
@@ -1805,7 +1810,7 @@ static int prepare_send_scm_msg(const uint8_t *in_buf, phys_addr_t in_paddr,
 					&response_type, &data, in_shm, out_shm);
 
 			if (ret == -EBUSY) {
-				pr_err_ratelimited("Secure side is busy,will retry after 30 ms, retry_count = %d\n",retry_count);
+				smci_err_ratelimited("Secure side is busy,will retry after 30 ms, retry_count = %d\n",retry_count);
 				msleep(SMCINVOKE_SCM_EBUSY_WAIT_MS);
 			}
 
@@ -2288,7 +2293,7 @@ static long process_accept_req(struct file *filp, unsigned int cmd,
 		 * new cb requests.
 		 */
 		if (!cb_txn) {
-			pr_err_ratelimited("%s txn %d either invalid or removed from Q\n",
+			smci_err_ratelimited("%s txn %d either invalid or removed from Q\n",
 					__func__, user_args.txn_id);
 			goto start_waiting_for_requests;
 		}
@@ -2333,10 +2338,10 @@ start_waiting_for_requests:
 			mutex_lock(&g_smcinvoke_lock);
 
 			if(freezing(current)) {
-				pr_err_ratelimited("Server id :%d interrupted probaby due to suspend, pid:%d\n",
+				smci_err_ratelimited("Server id :%d interrupted probaby due to suspend, pid:%d\n",
 					server_info->server_id, current->pid);
 			} else {
-				pr_err_ratelimited("Setting pid:%d, server id : %d state to defunct\n",
+				smci_err_ratelimited("Setting pid:%d, server id : %d state to defunct\n",
 						current->pid, server_info->server_id);
 						server_info->state = SMCINVOKE_SERVER_STATE_DEFUNCT;
 			}
@@ -2376,8 +2381,11 @@ start_waiting_for_requests:
 		}
 	} while (!cb_txn);
 out:
-	if (server_info)
+	if (server_info) {
+		mutex_lock(&g_smcinvoke_lock);
 		kref_put(&server_info->ref_cnt, destroy_cb_server);
+		mutex_unlock(&g_smcinvoke_lock);
+	}
 
 	if (ret && ret != -ERESTARTSYS)
 		pr_err("accept thread returning with ret: %d\n", ret);
@@ -2389,6 +2397,7 @@ static long process_invoke_req(struct file *filp, unsigned int cmd,
 		unsigned long arg)
 {
 	int    ret = -1, nr_args = 0;
+	int nr_args_cnt = 0;
 	struct smcinvoke_cmd_req req = {0};
 	void   *in_msg = NULL, *out_msg = NULL;
 	size_t inmsg_size = 0, outmsg_size = SMCINVOKE_TZ_MIN_BUF_SIZE;
@@ -2446,11 +2455,16 @@ static long process_invoke_req(struct file *filp, unsigned int cmd,
 
 	nr_args = OBJECT_COUNTS_NUM_buffers(req.counts) +
 			OBJECT_COUNTS_NUM_objects(req.counts);
+	/*
+	 * In case nr_args is zero, allocate one buffer so that args_buf points to a valid
+	 * buffer. There is no need to copy anything to the buffer
+	 */
+	nr_args_cnt = ((nr_args > 0) ? nr_args : 1);
 
+	args_buf = kcalloc(nr_args_cnt, req.argsize, GFP_KERNEL);
+	if (!args_buf)
+		return -ENOMEM;
 	if (nr_args) {
-		args_buf = kcalloc(nr_args, req.argsize, GFP_KERNEL);
-		if (!args_buf)
-			return -ENOMEM;
 		if (context_type == SMCINVOKE_OBJ_TYPE_TZ_OBJ) {
 			ret = copy_from_user(args_buf,
 					u64_to_user_ptr(req.args),
@@ -2604,7 +2618,13 @@ static long smcinvoke_ioctl(struct file *filp, unsigned int cmd,
 	trace_smcinvoke_ioctl(cmd, ret);
 	return ret;
 }
-
+#ifdef CONFIG_COMPAT
+static long smcinvoke_compat_ioctl(struct file * flip, unsigned int cmd,
+						unsigned long arg)
+{
+	return smcinvoke_ioctl(flip, cmd, arg);
+}
+#endif
 int get_root_fd(int *root_fd)
 {
 	if (!root_fd)
@@ -2902,4 +2922,3 @@ module_exit(smcinvoke_exit);
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("SMC Invoke driver");
 MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
-MODULE_IMPORT_NS(DMA_BUF);

@@ -352,8 +352,8 @@ TRACE_EVENT(status,
 		__string(str2,	status)
 	),
 	TP_fast_assign(
-		__assign_str(str, func);
-		__assign_str(str2, status);
+		__assign_str(str,	func);
+		__assign_str(str2,	status);
 	),
 	TP_printk("%s status=%s", __get_str(str), __get_str(str2))
 );

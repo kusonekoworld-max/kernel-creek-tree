@@ -9,13 +9,13 @@
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5,5,0)
 	#ifdef CONFIG_ARCH_SDXNIGHTJAR
-		#define TRACE_INCLUDE_PATH ../../../../../../../datarmnet/core
+		#define TRACE_INCLUDE_PATH .
 	#else
-		#define TRACE_INCLUDE_PATH ../../../../../../../src/datarmnet/core
+		#define TRACE_INCLUDE_PATH .
 	#endif /* CONFIG_ARCH_SDXNIGHTJAR */
 #else
 	#if defined(__arch_um__)
-		#define TRACE_INCLUDE_PATH ../../../../datarmnet/core
+		#define TRACE_INCLUDE_PATH .
 	#else
 		#define TRACE_INCLUDE_PATH .
 	#endif /* defined(__arch_um__) */

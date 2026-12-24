@@ -182,7 +182,7 @@ void test_mmrm_client(struct platform_device *pdev, int count)
 		clk_desc = &desc.client_info.desc;
 		clk_desc->client_domain = p_clk_res->domain;
 		clk_desc->client_id = p_clk_res->id;
-		strscpy((char *)clk_desc->name, p_clk_res->name, sizeof(clk_desc->name));
+		strlcpy((char *)clk_desc->name, p_clk_res->name, sizeof(clk_desc->name));
 
 		// Get clk
 		clk = clk_get(&pdev->dev, (const char *)&desc.client_info.desc.name);
@@ -1217,7 +1217,7 @@ int test_mmrm_testcase_client_register(struct platform_device *pdev,
 
 	desc.client_info.desc.client_domain = pcase->client_domain;
 	desc.client_info.desc.client_id = pcase->client_id;
-	strscpy((char *)(desc.client_info.desc.name), pcase->name,
+	strlcpy((char *)(desc.client_info.desc.name), pcase->name,
 						MMRM_CLK_CLIENT_NAME_SIZE);
 
 	// Get clk

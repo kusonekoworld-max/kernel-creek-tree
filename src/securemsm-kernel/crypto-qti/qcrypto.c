@@ -664,7 +664,8 @@ static void qcrypto_ce_set_bus(struct crypto_engine *pengine,
 
 static void qcrypto_bw_reaper_timer_callback(struct timer_list *data)
 {
-	struct crypto_engine *pengine = from_timer(pengine, data, bw_reaper_timer);
+	struct crypto_engine *pengine = from_timer(pengine, data,
+		bw_reaper_timer);
 
 	schedule_work(&pengine->bw_reaper_ws);
 }
@@ -4244,7 +4245,7 @@ static int _qcrypto_prefix_alg_cra_name(char cra_name[], unsigned int size)
 	if (size >= CRYPTO_MAX_ALG_NAME - strlen("qcom-"))
 		return -EINVAL;
 	strlcat(new_cra_name, cra_name, CRYPTO_MAX_ALG_NAME);
-	strscpy(cra_name, new_cra_name, CRYPTO_MAX_ALG_NAME);
+	strlcpy(cra_name, new_cra_name, CRYPTO_MAX_ALG_NAME);
 	return 0;
 }
 

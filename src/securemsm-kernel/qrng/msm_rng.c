@@ -460,14 +460,12 @@ static int __init msm_rng_init(void)
 			__func__, ret);
 		goto err_exit;
 	}
-#if IS_ENABLED(CONFIG_CRYPTO_RNG)
 	ret = crypto_register_rngs(rng_algs, ARRAY_SIZE(rng_algs));
 	if (ret) {
 		pr_err("%s: crypto_register_algs error:%d\n",
 			__func__, ret);
 		goto err_exit;
 	}
-#endif
 
 err_exit:
 	return ret;
@@ -477,9 +475,7 @@ module_init(msm_rng_init);
 
 static void __exit msm_rng_exit(void)
 {
-#if IS_ENABLED(CONFIG_CRYPTO_RNG)
 	crypto_unregister_rngs(rng_algs, ARRAY_SIZE(rng_algs));
-#endif
 	platform_driver_unregister(&rng_driver);
 }
 

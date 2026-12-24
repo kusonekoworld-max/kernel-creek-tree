@@ -17,23 +17,23 @@
 
 #if defined(RMNET_LA_PLATFORM)
 	#ifdef CONFIG_ARCH_KHAJE
-		#define TRACE_INCLUDE_PATH ../../../datarmnet/core
+		#define TRACE_INCLUDE_PATH .
 	#else
-		#define TRACE_INCLUDE_PATH ../../../datarmnet/core
+		#define TRACE_INCLUDE_PATH .
 	#endif
 #elif defined(__arch_um__)
-	#define TRACE_INCLUDE_PATH ../../datarmnet/core
+	#define TRACE_INCLUDE_PATH .
 #elif defined(RMNET_TRACE_INCLUDE_LE)
-	#define TRACE_INCLUDE_PATH ../../../../../../../datarmnet/core
+	#define TRACE_INCLUDE_PATH .
 #else
-	#define TRACE_INCLUDE_PATH ../../../../../../../src/datarmnet/core
+	#define TRACE_INCLUDE_PATH .
 #endif /* defined(RMNET_LA_PLATFORM) */
 
 #define TRACE_INCLUDE_FILE dfc
 
 #if !defined(_TRACE_DFC_H) || defined(TRACE_HEADER_MULTI_READ)
 #define _TRACE_DFC_H
-#include "qmi_rmnet_i.h"
+
 #include <linux/tracepoint.h>
 
 TRACE_EVENT(dfc_qmi_tc,
@@ -112,7 +112,7 @@ TRACE_EVENT(dfc_flow_check,
 	),
 
 	TP_fast_assign(
-		__assign_str(dev_name, name);
+		__assign_str(dev_name, name)
 		__entry->bearer_id = bearer_id;
 		__entry->len = len;
 		__entry->mark = mark;
@@ -141,7 +141,7 @@ TRACE_EVENT(dfc_flow_info,
 	),
 
 	TP_fast_assign(
-		__assign_str(dev_name, name);
+		__assign_str(dev_name, name)
 		__entry->bid = bearer_id;
 		__entry->fid = flow_id;
 		__entry->ip = ip_type;
@@ -346,7 +346,7 @@ TRACE_EVENT(dfc_ll_switch,
 	),
 
 	TP_fast_assign(
-		__assign_str(cmd_str, cmd);
+		__assign_str(cmd_str, cmd)
 		__entry->type = type;
 		__entry->num_bearer = num_bearer;
 		memcpy(__get_dynamic_array(bearers), bearers, num_bearer);
@@ -376,55 +376,6 @@ TRACE_EVENT(dfc_set_powersave_mode,
 
 	TP_printk("set powersave mode to %s",
 		__entry->enable ? "enable" : "disable")
-);
-
-TRACE_EVENT(dfc_pm_event,
-
-	TP_PROTO(int event, bool rmnet_work_quit),
-
-	TP_ARGS(event, rmnet_work_quit),
-
-	TP_STRUCT__entry(
-		__field(int, event)
-		__field(int, rmnet_work_quit)
-	),
-
-	TP_fast_assign(
-		__entry->event = event;
-		__entry->rmnet_work_quit = rmnet_work_quit;
-	),
-
-	TP_printk("Got PM event from notifier %d rwq %d",
-		  __entry->event, __entry->rmnet_work_quit)
-);
-TRACE_EVENT(dfc_qmi_info,
-
-	TP_PROTO(struct qmi_info* info),
-
-	TP_ARGS(info),
-
-	TP_STRUCT__entry(
-		__field(int, flag)
-		__field(unsigned long, ps_work_active)
-		__field(bool, ps_enabled)
-		__field(bool, dl_msg_active)
-		__field(bool, ps_ignore_grant)
-		__field(bool, ps_ext)
-	),
-
-	TP_fast_assign(
-		__entry->flag = info->flag;
-		__entry->ps_work_active = info->ps_work_active;
-		__entry->ps_enabled = info->ps_enabled;
-		__entry->dl_msg_active = info->dl_msg_active;
-		__entry->ps_ignore_grant = info->ps_ignore_grant;
-		__entry->ps_ext = info->ps_ext;
-	),
-
-	TP_printk("qmi_info: flag %d pwact %lu pe %d dlma %d pigr %d psext %d",
-		  __entry->flag, __entry->ps_work_active,
-		  __entry->ps_enabled, __entry->dl_msg_active,
-		  __entry->ps_ignore_grant, __entry->ps_ext)
 );
 
 #endif /* _TRACE_DFC_H */

@@ -25,7 +25,7 @@
 #include <crypto/hash.h>
 #include <crypto/sha1.h>
 #include <soc/qcom/socinfo.h>
-#include <linux/iommu.h>
+#include <linux/dma-iommu.h>
 #include <linux/iommu.h>
 
 #include "qce.h"
@@ -3520,7 +3520,7 @@ static void qce_multireq_timeout(struct timer_list *data)
 	pce_dev->mode = IN_INTERRUPT_MODE;
 	local_irq_restore(flags);
 
-	del_timer_sync(&(pce_dev->timer));
+	del_timer(&(pce_dev->timer));
 	pce_dev->qce_stats.no_of_timeouts++;
 	pr_debug("pcedev %d mode switch to INTR\n", pce_dev->dev_no);
 }
