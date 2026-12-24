@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """check-imports.py SYMVERS MODULEDIR [STOCKDIR...] -- can every module load? Checks each import of the modules in MODULEDIR and the STOCKDIRs
-against the kernel (vmlinux lines of SYMVERS) and the exports of all of them: symbol present, and same CRC. Refuses to pass if its own two controls are not caught.
+against the kernel and the in-tree modules (all lines of SYMVERS) and the exports of all of them: symbol present, and same CRC. Refuses to pass if its own two controls are not caught.
 A module name found in MODULEDIR replaces the same name in a STOCKDIR."""
 import sys,os,collections
 sys.path.insert(0,os.path.dirname(os.path.realpath(__file__))); import gate as G, compare_ko_v2 as C
@@ -13,9 +13,9 @@ if not mods: sys.exit('no modules in '+' '.join(dirs))
 E={k:C.Elf(p) for k,p in mods.items()}; kv=collections.defaultdict(set); own=collections.defaultdict(list)
 for l in open(sv):
     q=l.split('\t')
-    if len(q)>2 and q[2]=='vmlinux': kv[q[1]].add(int(q[0],16))
-if len(kv)<1000: sys.exit('%s: only %d vmlinux exports'%(sv,len(kv)))
-nk=len(kv)
+    if len(q)>2 and (q[2]=='vmlinux' or os.path.basename(q[2]) not in mods): kv[q[1]].add(int(q[0],16))   # kernel + in-tree modules that are not among the checked files (those count with their real exports)
+if len(kv)<1000: sys.exit('%s: only %d exports'%(sv,len(kv)))
+nk=len([l for l in open(sv) if len(l.split('\t'))>2 and l.split('\t')[2]=='vmlinux'])
 for k,e in E.items():
     for s,v in e.exports().items(): kv[s].add(v[1]); own[s].append(k)
 def check(t): return [(m,s,'wrong CRC') for m,e in E.items() for s in G.loadability(e,t)[0]]+[(m,s,'missing') for m,e in E.items() for s in G.loadability(e,t)[1]]
