@@ -1,15 +1,19 @@
 # creek-oss — Linux 5.15.227 for POCO M7 4G / Redmi 15 4G
 
 **Xiaomi `creek`** (POCO M7 4G / Redmi 15 4G, Snapdragon 685 / SM6225 "khaje") kernel and
-module set, brought to **Linux 5.15.227** (ACK `android13-5.15-lts`), **booted** on
-Evolution X 17.0 (2026-12-18).
+module set, brought to **Linux 5.15.227** (ACK `android13-5.15-lts`).
+
+**Every one of the device's 363 stock modules now builds from source and matches the stock
+binary**, except two that differ on purpose (see below). Earlier builds booted to the home
+screen on Evolution X 17.0 (2026-12-18), but that was the 225-own + 42-stock-module set; the
+full 363-module set, `msm_kgsl` and `msm_drm` included, has not been boot-tested yet.
 
 ```
 kernel name        5.15.227-Moi-de-Croix
-Image              48,896,512 B · Full LTO + CFI · sha256 see config/artefacts.txt
+Image              Full LTO + CFI (sha256 and size: config/artefacts.txt, release notes)
 module_layout      0x0222dd63 (matches stock, so every stock module loads)
 modules            363 device names, all built from source here
-boot               ✅ Evolution X 17.0 to home screen
+                   (staged test needed; see "Testing on the phone")
 ```
 
 ## Build it yourself
@@ -17,13 +21,15 @@ boot               ✅ Evolution X 17.0 to home screen
 ```bash
 git clone -b creek-oss https://github.com/kusonekoworld-max/kernel-creek-tree creek-oss
 cd creek-oss
-./scripts/fetch.sh        # every component at its pinned SHA + the drop's own compiler
-./scripts/patch.sh        # ACK 5.15.227 + this repo's delta, verified
-./scripts/build.sh        # Image + in-tree modules, with hard gates (VARIANT=vanilla|ksunext, LTO=full|thin)
-./scripts/build-modules.sh   # the external modules; stops with an error if one fails
-./scripts/make-vendor-dlkm.sh -k scripts/out -o vendor_dlkm.img   # 267 modules, stock load lists
-./scripts/verify.sh       # do the device's stock modules still load into this kernel?
-./scripts/package.sh      # AnyKernel3 zip (Image only, or + erofs vendor_dlkm.img)
+mkdir -p toolchains/clang-r450784e   # Android clang 14.0.7, the compiler stock was built with
+curl -sSfL "$(sed -n 's/^CLANG_URL=//p' manifest/toolchain.txt)" | tar -xz -C toolchains/clang-r450784e
+git init -q src/wlan-src   # Wi-Fi source is pinned, not vendored (1.6 GB)
+git -C src/wlan-src fetch --depth 1 https://github.com/MiCode/vendor_qcom_opensource_wlan 8643417d5940684890bcbafb8804d6cdc2d8744b
+git -C src/wlan-src checkout -q FETCH_HEAD
+./scripts/build.sh "$PWD/src/kernel" "$PWD/out"   # Image + in-tree modules, with hard gates (VARIANT=vanilla|ksunext, LTO=full|thin); the Full LTO link needs more than 14 GB of RAM
+./scripts/build-modules.sh -o "$PWD/out"          # the external modules; stops with an error if one fails
+MKFS=<mkfs.erofs with --file-contexts> ./scripts/make-vendor-dlkm.sh -k out -o out/vendor_dlkm.img   # 267 modules, stock load lists
+./scripts/package.sh "$PWD/out" full "$PWD/out/vendor_dlkm.img"   # AnyKernel3 zip (or: ... image, Image only)
 ```
 
 Or let GitHub do it: **Actions → build creek kernel → Run workflow**, pick
@@ -76,20 +82,45 @@ wlan-platform     symlink to the pinned wlan platform tree (cnss2/icnss2/… —
 
 ## The modules: 363 of 363 from source
 
-A normal boot loads 98 modules from the `vendor_boot` ramdisk and 267 from `vendor_dlkm`. All have source here; 361 match the stock binary and
-two differ on purpose:
+A normal boot loads 98 modules from the `vendor_boot` ramdisk and 267 from `vendor_dlkm`. All
+363 have source here; 361 match the stock binary and two differ on purpose:
 
 | module | difference |
 |---|---|
 | `msm_kgsl` | Qualcomm's fix `4b31b129` in two functions: stock returns with the hardware lock held and can write past its buffer |
-| `ufs_qcom` | firmware list: stock gives one 128 GB chip the 256 GB image |
+| `ufs_qcom` | firmware list: stock gives one 128 GB chip the 256 GB image (`need_update_k`) |
 
 **What "match" means:** same code, data, imports, export checksums and symbol names as the stock file when built with the vendor's settings
 (5.15.167, ThinLTO, clang r450784e), checked by `scripts/gate.py`. It is not a boot test: **no module of this set has run on a phone yet.**
 
-An earlier `msm_kgsl` built from another donor crashed `surfaceflinger`; the current source is a different one, and it is untested.
-`ufs_qcom` can write new firmware into the storage chip at boot, as stock does. Its five firmware images are vendor binaries, not source.
+An earlier `msm_kgsl` built from another donor crashed `surfaceflinger`; the current source is a different one (CodeLinaro `eae721e42a32`),
+and it is untested. `ufs_qcom` can write new firmware into the storage chip at boot, as stock does. Its five firmware images are vendor binaries, not source.
 The flashable zip never writes `vendor_boot`, so the storage, `miev`, `bootinfo`, `swinfo`, `binder_prio` and `mi_thermal_interface` modules on the phone stay stock.
+
+The 45 modules that match the stock binary only in the 5.15.167 lane are audited: the only differing inputs are upstream 5.15.227 files and
+options new in that kernel, five harmless compile fixes, and the BORE lines (off in this lane). No fork logic is involved.
+
+## Testing on the phone
+
+Stock and our modules can be mixed freely (0 wrong or missing imports in every combination, on both the stock 5.15.194 kernel and ours).
+Stock `boot`, `vendor_boot` and `vendor_dlkm` images and a full data backup must be at hand first. Staged `vendor_dlkm.img`:
+
+```bash
+S=<stock306>; export MKFS=<mkfs.erofs with --file-contexts>
+./scripts/make-vendor-dlkm.sh -k out -m <our .ko dir> -s $S/vendor_dlkm/lib/modules -b $S/vendor_boot/rd/lib/modules \
+  -r "millet_core millet_pkg" -o stage1.img
+```
+
+| stage | modules | where |
+|---|---|---|
+| 1 | `millet_*`, `millet_binder`, `binder_gki`, event reporting | `vendor_dlkm` |
+| 2 | charging and thermal | `vendor_dlkm` |
+| 3 | touch, `msm_drm`, `msm_kgsl` (alone: an older donor build crashed) | `vendor_dlkm` |
+| 4 | `miev`, `bootinfo`, `swinfo`, `binder_prio`, `mi_thermal_interface` | only in `vendor_boot` |
+| 5 | `ufs_qcom` + `ufshcd-crypto-qti` + `mi_memory`, last and alone | **only in `vendor_boot`** |
+
+Before stage 5, check the storage chip name and firmware version against the list in `src/kernel/drivers/scsi/mi_ufs/ffu/`: if it is listed,
+the driver may flash the chip at boot. Stages 4 and 5 need a new `vendor_boot` image that nothing here builds yet.
 
 ## The gates (why the numbers can be believed)
 
@@ -109,10 +140,15 @@ it can see both faults) or a dependency that stock's load lists do not have. The
 The provenance path (`patch.sh`) applies the BSP delta to a pristine ACK 5.15.227 and
 byte-compares the result with the published fork: **71,435 files, 0 differ**.
 
-## The gap-closure: 27 modules source-built
+## The gap-closure: the last 65 sourceless modules source-built
 
 The `gap-closure` work (merged from `riza220201/kernel-creek-gap-closure`) turns the last
-sourceless modules into source builds, with the 5.15.227 API adaptations each needed:
+sourceless modules into source builds, with the 5.15.227 API adaptations each needed. 27 were
+done first; the closing 38 (`mi_disp` / `msm_drm`, `msm_kgsl`, `msm_video`, the `millet_*`
+family, `xiaomi_tp`, `lct_tp`, `nt36672s_spi`, `td4376_spi`, `mi_memory`, `ufs_qcom`,
+`ufshcd-crypto-qti`, `bt-kernel`, `xiaomi-hw`, `binder_gki`, the event reports and the rest)
+follow the same method: find the exact public version, disassemble the stock module, adapt it,
+then the gate.
 
 | tree | modules | adaptations |
 |---|---|---|
@@ -154,11 +190,12 @@ creek's `boot.img` has no ramdisk (`RAMDISK_SZ=0`), so the install path is
 
 | | |
 |---|---|
-| boot | ✅ Evolution X 17.0 → home screen (2026-12-18) |
-| `Image` | 48,896,512 B, Full LTO + CFI |
+| boot | earlier set (225 own + 42 stock modules): Evolution X 17.0 → home screen (2026-12-18) |
+| this set (363 modules, `msm_drm` + `msm_kgsl` from source) | not boot-tested |
+| `Image` | Full LTO + CFI, sha256 and size in the release notes |
 | module_layout | `0x0222dd63` (= stock) |
 | device coverage | 363 of 363 module names build from source (not boot-tested) |
-| boot gate | 363/363 stock modules match this kernel's CRCs — 0 refuse |
+| module gate | 361 match the stock binary, 2 differ on purpose (`msm_kgsl`, `ufs_qcom`) |
 | kernel name | `5.15.227-Moi-de-Croix` |
 
 ## Credits
