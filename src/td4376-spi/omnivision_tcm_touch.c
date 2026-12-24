@@ -229,7 +229,7 @@ static int ovt_check_face_state(int current_face_state)
 					(current_face_state == FACE_CLOSE_3_ENOUGH_SIGNAL)) {
 		set_lct_tp_proximity_data(current_face_state);
 	} else {
-		printk("tcm proximity check invalid value\n");
+		pr_debug("tcm proximity check invalid value\n");
 	}
 
 	return 0;
@@ -642,7 +642,8 @@ static int touch_parse_report(void)
 			}
 			touch_data->gesture_id = data;
 			offset += bits;
-			LOGN(tcm_hcd->pdev->dev.parent, "gesture id data:%x\n", touch_data->gesture_id);
+			if (touch_data->gesture_id)
+				LOGN(tcm_hcd->pdev->dev.parent, "gesture id data:%x\n", touch_data->gesture_id);
 			break;
 		case TOUCH_FRAME_RATE:
 			bits = config_data[idx++];
@@ -923,7 +924,7 @@ static void touch_report(void)
 	else
 	{
 		update_palm_sensor_value(0);
-		LOGN(tcm_hcd->pdev->dev.parent, "no palm detect\n");
+		LOGD(tcm_hcd->pdev->dev.parent, "no palm detect\n");
 	}
 
 	if (touch_data->gesture_id == GESTURE_DOUBLE_TAP &&
