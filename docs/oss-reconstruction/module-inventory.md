@@ -1,3 +1,5 @@
+> **Outdated (state of 2026-12-22).** All 363 modules now build from source and are compared with stock by `scripts/gate.py`; see `README.md`.
+
 # OSS reconstruction — module inventory (2026-12-22)
 
 Device module set: 363 unique names (vendor_dlkm 267 + vendor_boot ramdisk 301,

@@ -44,10 +44,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq git curl cpio bison flex kmod zstd lz4 \
             python3 make libssl-dev libelf-dev bc rsync lld llvm clang \
-            binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu liblz4-dev liblzma-dev libz-dev
-          # erofs-utils v1.7.1 (for vendor_dlkm.img)
+            binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu liblz4-dev liblzma-dev libz-dev libselinux1-dev uuid-dev autoconf automake libtool pkg-config
+          # erofs-utils v1.7.1 (for vendor_dlkm.img; --with-selinux gives --file-contexts)
           git clone -q --depth 1 --branch v1.7.1 https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git /tmp/erofs-utils
-          cd /tmp/erofs-utils && ./autogen.sh >/dev/null 2>&1 && ./configure --prefix=/usr >/dev/null && make -j"$(nproc)" >/dev/null && sudo make install >/dev/null
+          cd /tmp/erofs-utils && ./autogen.sh >/dev/null 2>&1 && ./configure --prefix=/usr --with-selinux >/dev/null && make -j"$(nproc)" >/dev/null && sudo make install >/dev/null
           mkfs.erofs --help 2>&1 | head -1
 
       - name: toolchain (the drop's own clang 14.0.7, build 8508608)
@@ -103,31 +103,19 @@ jobs:
         run: |
           set -e
           TC="$HOME/toolchains/clang-r450784e/bin"
-          ./scripts/build.sh "$PWD/src/kernel" "$PWD/out" "$(nproc)"
+          VARIANT="${{ inputs.variant }}" TC="$TC" ./scripts/build.sh "$PWD/src/kernel" "$PWD/out" "$(nproc)"
           echo "kernelrelease: $(make -s -C src/kernel O=$PWD/out CC=$TC/clang LD=$TC/ld.lld ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LLVM_IAS=1 LOCALVERSION= kernelrelease)"
           grep -E '^CONFIG_(LOCALVERSION|SCHED_BORE)=' out/.config
 
-      - name: build the gap-closure modules (mmrm, dataipa, datarmnet, securemsm, video, wlan-platform)
+      - name: Wi-Fi source (1.6 GB, not vendored; Xiaomi's own, unmodified)
         run: |
           set -e
-          TC="$HOME/toolchains/clang-r450784e/bin"
-          K=$PWD/src/kernel; O=$PWD/out
-          TV=(CC="$TC/clang" LD="$TC/ld.lld" AR="$TC/llvm-ar" NM="$TC/llvm-nm"
-              OBJCOPY="$TC/llvm-objcopy" OBJDUMP="$TC/llvm-objdump" STRIP="$TC/llvm-strip"
-              READELF="$TC/llvm-readelf" LLVM_IAS=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-)
-          b() { echo "--- $1"; ( cd "$K" && make O="$O" "${TV[@]}" M="$PWD/$1" "${@:2}" modules ) 2>&1 | grep -E 'error:|ERROR' | head -3 || true; }
-          b src/mmrm-driver/driver CONFIG_MSM_MMRM=y MMRM_ROOT="$PWD/src/mmrm-driver/driver"
-          b src/mmrm-driver/test   CONFIG_MSM_MMRM=y MMRM_ROOT="$PWD/src/mmrm-driver/driver"
-          b src/dataipa/drivers/platform/msm/ipa CONFIG_IPA3=m IPA_KDIR="$PWD/src/dataipa/drivers/platform/msm/ipa"
-          b src/dataipa/drivers/platform/msm/ipa/ipa_clients
-          b src/dataipa/drivers/platform/msm/gsi
-          b src/datarmnet/core
-          b src/datarmnet-ext/wlan KBUILD_EXTRA_SYMBOLS="$PWD/src/datarmnet/core/Module.symvers"
-          b src/dataipa/drivers/platform/msm/ipa/ipa_clients KBUILD_EXTRA_SYMBOLS="$PWD/src/dataipa/drivers/platform/msm/ipa/Module.symvers"
-          b src/dataipa/drivers/platform/msm/gsi KBUILD_EXTRA_SYMBOLS="$PWD/src/dataipa/drivers/platform/msm/ipa/Module.symvers"
-          b src/video-driver VIDEO_ROOT="$PWD/src/video-driver" KBUILD_EXTRA_SYMBOLS="$PWD/src/mmrm-driver/driver/Module.symvers"
-          b src/securemsm-kernel
-          echo "built .ko:"; find src -name '*.ko' -printf '%f\n' | sort | tr '\n' ' '; echo
+          git init -q src/wlan-src
+          git -C src/wlan-src fetch -q --depth 1 https://github.com/MiCode/vendor_qcom_opensource_wlan 8643417d5940684890bcbafb8804d6cdc2d8744b
+          git -C src/wlan-src checkout -q FETCH_HEAD
+
+      - name: build the external modules (any failed target fails the job)
+        run: TC="$HOME/toolchains/clang-r450784e/bin" ./scripts/build-modules.sh -o "$PWD/out"
 
       - name: package AnyKernel3 (Image + erofs vendor_dlkm) or Image only
         run: |
@@ -135,8 +123,8 @@ jobs:
           TC="$HOME/toolchains/clang-r450784e/bin"
           K=$PWD/src/kernel; O=$PWD/out
           if [ "${{ inputs.output }}" = "anykernel" ]; then
-            # erofs vendor_dlkm image: the 267 device names (built + 18 stock prebuilts)
-            bash scripts/make-vendor-dlkm.sh "$O" "$PWD/prebuilts" "$O/vendor_dlkm.img"
+            # erofs vendor_dlkm image: the 267 stock names, all built here; needs an mkfs.erofs with SELinux support
+            TC="$TC" ./scripts/make-vendor-dlkm.sh -k "$O" -o "$O/vendor_dlkm.img"
             ./scripts/package.sh "$O" full "$O/vendor_dlkm.img" \
               "creek-5.15.227-Moi-de-Croix-${{ inputs.variant }}-AnyKernel3.zip"
           else

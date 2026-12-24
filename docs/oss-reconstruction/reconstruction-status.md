@@ -1,3 +1,5 @@
+> **Outdated (state of 2026-12-22).** All 363 modules now build from source and are compared with stock by `scripts/gate.py`; see `README.md`.
+
 # OSS Module Reconstruction — creek 5.15.227
 
 Status: 2026-12-22, session `a007ee991` on `creek-oss`.

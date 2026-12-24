@@ -1,0 +1,23 @@
+####################################
+# from generate-common-build-props
+# These properties identify this partition image.
+####################################
+ro.product.vendor_dlkm.brand=Redmi
+ro.product.vendor_dlkm.device=creek
+ro.product.vendor_dlkm.manufacturer=Xiaomi
+ro.product.vendor_dlkm.model=creek
+ro.product.vendor_dlkm.cert=creek
+ro.product.vendor_dlkm.name=creek_global
+ro.product.vendor_dlkm.marketname=creek
+ro.vendor_dlkm.build.date=Thu Nov 19 16:01:02 CST 2026
+ro.vendor_dlkm.build.date.utc=1795075262
+ro.vendor_dlkm.build.fingerprint=Redmi/creek_global/creek:13/TKQ1.250214.001/OS3.0.306.0.WBOMIXM:user/release-keys
+ro.vendor_dlkm.build.id=TKQ1.250214.001
+ro.vendor_dlkm.build.tags=release-keys
+ro.vendor_dlkm.build.type=user
+ro.vendor_dlkm.build.version.incremental=OS3.0.306.0.WBOMIXM
+ro.vendor_dlkm.build.version.release=13
+ro.vendor_dlkm.build.version.release_or_codename=13
+ro.vendor_dlkm.build.version.sdk=33
+# end of file
+

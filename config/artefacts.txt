@@ -1,3 +1,10 @@
+# release build, 2026-12-24 (vanilla, Full LTO + CFI)
+image 92079a7e6844309baa3631c1db193a855e3bd2bcfa9e2f39529806f55be7964a
+image_size 48900608
+kernelrelease 5.15.227-Moi-de-Croix
+module_layout 0x0222dd63
+toolchain clang-r450784e 14.0.7 (build 8508608)
+
 # reference build, 2026-12-17
 image 34ab1b197c2e45ff6b76c4e5551ada8e4f7373448b28606c3cb85b661435728b
 kernelrelease 5.15.227

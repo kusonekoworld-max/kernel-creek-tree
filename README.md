@@ -8,7 +8,7 @@ Evolution X 17.0 (2026-12-18).
 kernel name        5.15.227-Moi-de-Croix
 Image              48,896,512 B · Full LTO + CFI · sha256 see config/artefacts.txt
 module_layout      0x0222dd63 (matches stock, so every stock module loads)
-modules            363 device names: 341 built from source here, 22 stock (no source exists)
+modules            363 device names, all built from source here
 boot               ✅ Evolution X 17.0 to home screen
 ```
 
@@ -19,7 +19,9 @@ git clone -b creek-oss https://github.com/kusonekoworld-max/kernel-creek-tree cr
 cd creek-oss
 ./scripts/fetch.sh        # every component at its pinned SHA + the drop's own compiler
 ./scripts/patch.sh        # ACK 5.15.227 + this repo's delta, verified
-./scripts/build.sh        # Image + modules, with hard gates
+./scripts/build.sh        # Image + in-tree modules, with hard gates (VARIANT=vanilla|ksunext, LTO=full|thin)
+./scripts/build-modules.sh   # the external modules; stops with an error if one fails
+./scripts/make-vendor-dlkm.sh -k scripts/out -o vendor_dlkm.img   # 267 modules, stock load lists
 ./scripts/verify.sh       # do the device's stock modules still load into this kernel?
 ./scripts/package.sh      # AnyKernel3 zip (Image only, or + erofs vendor_dlkm.img)
 ```
@@ -40,7 +42,7 @@ manifest/toolchain.txt    clang-r450784e (Android clang 14.0.7, build 8508608) +
 patches/kernel/           the BSP delta as a patch (8.2 MB gz, 6,564 files, byte-verified)
 patches/kernel/10-bore…   BORE 7.0.0 (KABI-safe: ANDROID_KABI_USE on sched_entity)
 config/                   the exact .config the artefact was built from + gates
-scripts/                  fetch · patch · build · verify · package · make-vendor-dlkm
+scripts/                  fetch · patch · build · build-modules · gate · check-imports · verify · package · make-vendor-dlkm
 src/                      the vendored sources (16 trees, see below)
 .github/workflows/build.yml  the CI build (variant × output)
 ```
@@ -54,13 +56,16 @@ build             Xiaomi kernel_build
 camera-kernel     camera.ko
 audio-kernel      34 modules
 data-kernel       dt-display, dt-camera
-display-drivers   QC display drivers (msm/mi_disp was never published — msm_drm stays stock)
+display-drivers   msm_drm, with Xiaomi's msm/mi_disp from the public kunzite and zephyr branches
 securemsm-kernel  TEE/crypto: qseecom, smcinvoke, tz_log, qce50, qcedev, qcrypto, qrng, hdcp
-graphics-kernel   msm_kgsl (stock binary ships: the donor rebuild breaks the Adreno userspace)
+kgsl-clo          msm_kgsl (CodeLinaro eae721e42a32 + Xiaomi's changes); graphics-kernel* are older copies, unused
 dataipa           IPA: ipam, ipanetm, ipa_clientsm, rndisipam, gsim
 datarmnet(+ext)   rmnet_core, rmnet_ctl, rmnet_wlan
 mmrm-driver       msm-mmrm, mmrm_test_module
-video-driver      msm_video
+video-clo         msm_video (CodeLinaro fb2e3be32595 + Xiaomi's changes); video-driver* are older copies, unused
+nt36xxx-spi, td4376-spi, touchscreen, xiaomi-touch   touch
+bt-kernel         btpower, bt_fm_slim, radio-i2c-rtc6226-qca
+xiaomi-hw         bootinfo, hardwareinfo, swinfo
 vendor/qcom/opensource/   symlinks the kernel tree's techpack links resolve through
 wlan-platform     symlink to the pinned wlan platform tree (cnss2/icnss2/… — not vendored)
 ```
@@ -69,23 +74,22 @@ wlan-platform     symlink to the pinned wlan platform tree (cnss2/icnss2/… —
 `manifest/components.tsv`, not vendored: clone it from the fork when you need to rebuild
 `wlan.ko`.
 
-## The module split: 341 ours + 22 stock
+## The modules: 363 of 363 from source
 
-The device has 363 module names. 98 load from the `vendor_boot` ramdisk (stock, untouched
-by any flash), 265 live in `vendor_dlkm`. This repo builds **341 of the 363** from source.
+A normal boot loads 98 modules from the `vendor_boot` ramdisk and 267 from `vendor_dlkm`. All have source here; 361 match the stock binary and
+two differ on purpose:
 
-The 22 that stay stock (in `prebuilts/`, with a `MANIFEST.tsv` of sha256 + reason):
-
-| why | modules |
+| module | difference |
 |---|---|
-| never published | `msm_drm` (the display layer: `msm/mi_disp` + Xiaomi's DRM patch) |
-| GPU userspace contract | `msm_kgsl` — the donor rebuild crashes `surfaceflinger` in `libGLESv2_adreno.so` at EGL init |
-| Xiaomi closed | `xiaomi_tp`, `td4376_spi`, `nt36672s_spi`, `lct_tp`, `mi_memory`, `mi_thermal_interface`, the 6 `millet_*`, `swinfo`, `hardwareinfo`, `bootinfo` |
-| firmware-bound | `qca_cld3_wlan`, `btpower`, `bt_fm_slim`, `radio-i2c-rtc6226-qca`, `binder_gki` |
+| `msm_kgsl` | Qualcomm's fix `4b31b129` in two functions: stock returns with the hardware lock held and can write past its buffer |
+| `ufs_qcom` | firmware list: stock gives one 128 GB chip the 256 GB image |
 
-Every one was gated symbol-by-symbol against the kernel's `vmlinux.symvers` (15,597
-exports): **0 CRC mismatches**, so they load unchanged. The gate that proves it is in
-`scripts/make-vendor-dlkm.sh`.
+**What "match" means:** same code, data, imports, export checksums and symbol names as the stock file when built with the vendor's settings
+(5.15.167, ThinLTO, clang r450784e), checked by `scripts/gate.py`. It is not a boot test: **no module of this set has run on a phone yet.**
+
+An earlier `msm_kgsl` built from another donor crashed `surfaceflinger`; the current source is a different one, and it is untested.
+`ufs_qcom` can write new firmware into the storage chip at boot, as stock does. Its five firmware images are vendor binaries, not source.
+The flashable zip never writes `vendor_boot`, so the storage, `miev`, `bootinfo`, `swinfo`, `binder_prio` and `mi_thermal_interface` modules on the phone stay stock.
 
 ## The gates (why the numbers can be believed)
 
@@ -96,8 +100,11 @@ CONFIG_CC_IS_CLANG=y     CONFIG_LTO_CLANG_FULL=y     CONFIG_CFI_CLANG=y
 module_layout == 0x0222dd63
 ```
 
-`make-vendor-dlkm.sh` refuses an image whose modules mismatch the kernel image or each
-other (per-symbol CRC compare of every staged `.ko`).
+`make-vendor-dlkm.sh` refuses an image with a missing module, a wrong or missing import (`check-imports.py`, which first proves
+it can see both faults) or a dependency that stock's load lists do not have. The version before 2026-12-24 saw only 101 of the
+2,719 export checksums and left out `modules.load`.
+
+`gate.py` compares built modules with the stock files, after damaging stock modules on purpose to prove it notices.
 
 The provenance path (`patch.sh`) applies the BSP delta to a pristine ACK 5.15.227 and
 byte-compares the result with the published fork: **71,435 files, 0 differ**.
@@ -150,7 +157,7 @@ creek's `boot.img` has no ramdisk (`RAMDISK_SZ=0`), so the install path is
 | boot | ✅ Evolution X 17.0 → home screen (2026-12-18) |
 | `Image` | 48,896,512 B, Full LTO + CFI |
 | module_layout | `0x0222dd63` (= stock) |
-| device coverage | 341 of 363 module names build from source |
+| device coverage | 363 of 363 module names build from source (not boot-tested) |
 | boot gate | 363/363 stock modules match this kernel's CRCs — 0 refuse |
 | kernel name | `5.15.227-Moi-de-Croix` |
 
@@ -168,5 +175,4 @@ creek's `boot.img` has no ramdisk (`RAMDISK_SZ=0`), so the install path is
 ## Licence
 
 The kernel and vendor trees keep their own licences (GPL-2.0; wlan is dual BSD/GPL). The
-`prebuilts/` are Xiaomi's binaries, redistributed as-is for device compatibility — see
-`prebuilts/PROPRIETARY.md`.
+five storage firmware images in `src/kernel/drivers/scsi/mi_ufs/ffu/` were taken from the stock module: vendor binaries without a public licence.

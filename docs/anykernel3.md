@@ -6,7 +6,7 @@ sha256 `700f550af5eaf1fa951e4aea53337829ee98a6f9230d85b8764df375424f15f7` (relea
 Contents:
 ```
 Image                   5.15.227, Full LTO + CFI, sha256 34ab1b197c2e…
-vendor_dlkm.img         erofs, 267 modules (225 ours + 42 stock)
+vendor_dlkm.img         erofs, 267 modules, all ours, with stock's load lists
 anykernel.sh            creek devicecheck, BLOCK=boot, A/B, do.modules=0
 ```
 
@@ -34,24 +34,14 @@ etc `u:object_r:vendor_configs_file:s0`.
 
 ## Which modules are ours vs stock
 
-The device has 363 module names. 98 load from the `vendor_boot` ramdisk (stock, untouched)
-and 265 from `vendor_dlkm`. The set shipped is the device's exact 267 names in vendor_dlkm:
-225 built here (vermagic 5.15.227) and 42 stock (vermagic 5.15.167/5.15.153).
+All 267 names in `vendor_dlkm` are built here. The `vendor_boot` ramdisk is not flashed: its 98 early modules stay stock, so every import across that
+border must have stock's checksum. `make-vendor-dlkm.sh -b <stock vendor_boot modules>` checks it.
+For a staged test, `-r "millet_core millet_pkg" -s <stock vendor_dlkm modules>` takes only the named modules from our build.
 
-Rules that decided the split, measured with a CRC gate:
+**What "match" means:** same code, data, imports, export checksums and symbol names as the stock file when built with the vendor's settings
+(5.15.167, ThinLTO, clang r450784e), checked by `scripts/gate.py`. It is not a boot test: **no module of this set has run on a phone yet.**
 
-- vendor_boot ramdisk modules stay stock; a late module built here that imports a symbol
-  they export with a different CRC is flipped to stock (6 clock controllers:
-  dispcc/gpucc × khaje/scuba/sm6115).
-- stock `ufs_qcom.ko` needs stock `ufshcd-crypto-qti.ko` (CRC pair).
-- **stock `msm_kgsl.ko`**: the donor rebuild crashed `surfaceflinger` in
-  `libGLESv2_adreno.so` at EGL init (23 tombstones, null deref). Stock kgsl ships instead;
-  `llcc-qcom.ko` is no longer needed once kgsl is stock.
-
-Gate on the shipped files + the stock early set: 0 kernel CRC mismatches against
-`vmlinux.symvers` (15,597 exports), 0 module-to-module CRC mismatches, 0 missing exporters.
-
-## Status
+## Status (of the 2026-12-18 package: 225 own + 42 stock modules)
 
 **BOOTS.** Evolution X 17.0 boots to the home screen on this image + kernel (2026-12-18).
 

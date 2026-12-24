@@ -17,8 +17,8 @@ VDIMG=${3:-$HERE/vendor_dlkm.img}
 NAME=${4:-}
 IMG=$OUT/arch/arm64/boot/Image
 [ -f "$IMG" ] || { echo "no Image in $OUT"; exit 1; }
-KREL=$(cd "$OUT" && make -s kernelrelease 2>/dev/null || echo "5.15.227")
-ZIP=${ZIP:-$HERE/creek-${KREL}-Moi-de-Croix-AnyKernel3.zip}
+KREL=$(cat "$OUT/include/config/kernel.release" 2>/dev/null || echo "5.15.227")
+ZIP=${ZIP:-$HERE/${NAME:-creek-${KREL}-AnyKernel3.zip}}
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT

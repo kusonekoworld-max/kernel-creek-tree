@@ -11,48 +11,25 @@ src/
   camera-kernel           QC camera kernel (camera.ko builds)
   audio-kernel            QC audio kernel (34 modules build)
   data-kernel             QC data kernel
-  display-drivers         QC display drivers (blocked: Xiaomi's mi_disp never published)
+  display-drivers         msm_drm, with Xiaomi's mi_disp from other public MiCode branches
   dt-display, dt-camera   proprietary devicetrees
   securemsm-kernel        TEE/crypto: all 8 modules build
   graphics-kernel         msm_kgsl.ko builds (GPU)
   dataipa, datarmnet      IPA / rmnet sources
-  mmrm-driver, video-driver
+  mmrm-driver, video-clo, kgsl-clo, bt-kernel, touch, xiaomi-hw
 ```
 
 Not vendored, pinned in `manifest/components.tsv` instead: **wlan** (1.6 GB, of which 1.4 GB is
 Qualcomm's fw-api headers). Clone it from the fork at the pinned SHA when you need it.
 
-Build: `scripts/build.sh` for the kernel; each `src/<techpack>` has its own Kbuild, invoked as
-`make -C src/kernel M=src/<techpack> ...` with the variables documented in the project reports.
+Build: `scripts/build.sh` for the kernel, then `scripts/build-modules.sh` for the external modules (it holds every variable they need).
+Wi-Fi: put MiCode `vendor_qcom_opensource_wlan` @ `8643417d5940684890bcbafb8804d6cdc2d8744b` in `src/wlan-src`; it builds unmodified.
 
-## `prebuilts/` — the 17 modules that cannot be built from source
+## No prebuilt modules
 
-These are Xiaomi's own `.ko` files, kept so a custom ROM build has every module the device uses:
+`prebuilts/` is empty: every one of the device's 363 modules builds from source. **What "match" means:** same code, data, imports, export checksums and symbol names as the stock file when built with the vendor's settings
+(5.15.167, ThinLTO, clang r450784e), checked by `scripts/gate.py`. It is not a boot test: **no module of this set has run on a phone yet.**
 
-```
-prebuilts/display/         msm_drm, msm_video          (your whole display path)
-prebuilts/touch/           xiaomi_tp, td4376_spi, nt36672s_spi, lct_tp
-prebuilts/xiaomi-feature/  mi_memory, mi_thermal_interface
-prebuilts/millet/          millet_{binder,core,hs,oem_cgroup,pkg,sig}
-prebuilts/info/            swinfo, hardwareinfo, bootinfo
-prebuilts/MANIFEST.tsv     sha256 + size + vermagic + module_layout + why it is a blob
-prebuilts/PROPRIETARY.md   what they are and what that means for redistribution
-```
+Two differ from stock on purpose (`msm_kgsl`, `ufs_qcom`), see `README.md`. The flashable package is described in `docs/anykernel3.md`.
 
-**They are proprietary binaries, not source.** Every one was measured loadable into the OSS
-kernel (0 CRC mismatches against `vmlinux.symvers`), which is why a kernel-only swap keeps
-display, touch and fingerprint working. Nothing in `src/` shadowed them when this was written:
-a check (`172-chk.py`) removes any prebuilt whose name we can also build, so the ROM never gets
-two drivers for one job.
-
-
-## AnyKernel3 (erofs vendor_dlkm)
-
-The flashable package is `docs/anykernel3.md`. `prebuilts/` now holds the 46 stock
-binaries that ship in the vendor_dlkm image (17 originally + 29 more: 6 clock controllers,
-msm_kgsl, wlan platform, rmnet/ipa, bt, and other stock-only modules). Each is listed in
-`prebuilts/MANIFEST.tsv` with its reason.
-
-The module split (225 ours, 42 stock) is the result of a CRC consistency gate; the same
-gate proved a donor-built `msm_kgsl.ko` breaks `surfaceflinger` on the Adreno userspace,
-so stock `msm_kgsl.ko` is used. The device **boots** on this configuration (Evolution X 17.0, home screen reached 2026-12-18).
+The only configuration that has booted is the older one of 2026-12-18 (225 own + 42 stock modules, stock `msm_kgsl`).
