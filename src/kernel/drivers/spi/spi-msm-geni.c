@@ -234,6 +234,7 @@ struct spi_geni_master {
 	bool slave_cross_connected;
 	bool master_cross_connect;
 	bool is_deep_sleep; /* For deep sleep restore the config similar to the probe. */
+	bool queue_stopped; /* system suspend stopped the message queue */
 	u32 xfer_timeout_offset;
 	bool is_dma_err;
 	bool is_dma_not_done;
@@ -2978,6 +2979,14 @@ static int spi_geni_resume(struct device *dev)
 	struct spi_geni_master *geni_mas = spi_master_get_devdata(spi);
 	int ret = 0;
 
+	/*
+	 * Suspend leaves the queue running when the controller is already
+	 * runtime suspended. Starting it again fails with -EBUSY.
+	 */
+	if (!geni_mas->queue_stopped)
+		return 0;
+
+	geni_mas->queue_stopped = false;
 	ret = spi_controller_resume(spi);
 	if (ret)
 		GENI_SE_ERR(geni_mas->ipc, true, dev,
@@ -3028,10 +3037,14 @@ static int spi_geni_suspend(struct device *dev)
 					"%s: Master suspend Failed:%d\n", __func__, ret);
 				return -EBUSY;
 			}
+			geni_mas->queue_stopped = true;
 			ret = spi_geni_runtime_suspend(dev);
 			if (ret) {
 				SPI_LOG_ERR(geni_mas->ipc, true, geni_mas->dev,
 					"Force suspend Failed:%d", ret);
+				/* no resume callback follows a failed suspend */
+				geni_mas->queue_stopped = false;
+				spi_controller_resume(spi);
 			} else {
 				pm_runtime_disable(dev);
 				pm_runtime_set_suspended(dev);
