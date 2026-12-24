@@ -23,6 +23,9 @@
 #include "wcd-mbhc-adc.h"
 #include <asoc/wcd-mbhc-v2.h>
 #include <asoc/pdata.h>
+#if IS_ENABLED(CONFIG_MIEV)
+#include <miev/mievent.h>
+#endif
 
 #define WCD_MBHC_ADC_HS_THRESHOLD_MV    1700
 #define WCD_MBHC_ADC_HPH_THRESHOLD_MV   75
@@ -484,6 +487,9 @@ static bool wcd_is_special_headset(struct wcd_mbhc *mbhc)
 	bool is_spl_hs = false;
 	int output_mv = 0;
 	int adc_threshold = 0;
+#if IS_ENABLED(CONFIG_MIEV)
+	struct misight_mievent *mievent;
+#endif
 
 	/*
 	 * Increase micbias to 2.7V to detect headsets with
@@ -500,6 +506,12 @@ static bool wcd_is_special_headset(struct wcd_mbhc *mbhc)
 		if (ret) {
 			pr_err("%s: mbhc_micb_ctrl_thr_mic failed, ret: %d\n",
 				__func__, ret);
+#if IS_ENABLED(CONFIG_MIEV)
+			mievent = cdev_tevent_alloc(906005002);
+			cdev_tevent_add_int(mievent, "MbhcStage", 1);
+			cdev_tevent_write(mievent);
+			cdev_tevent_destroy(mievent);
+#endif
 			return false;
 		}
 	}
@@ -668,6 +680,10 @@ static void wcd_correct_swch_plug(struct work_struct *work)
 	int cross_conn;
 	int try = 0;
 	int hs_threshold, micbias_mv;
+	int report_stage = 0; /* 1: first check, 2: special headset, 3: final */
+#if IS_ENABLED(CONFIG_MIEV)
+	struct misight_mievent *mievent;
+#endif
 
 	pr_debug("%s: enter\n", __func__);
 
@@ -719,6 +735,7 @@ try_again: /*ADD: Audio_Improve_HSDET*/
 		WCD_MBHC_RSC_LOCK(mbhc);
 		wcd_mbhc_find_plug_and_report(mbhc, plug_type);
 		WCD_MBHC_RSC_UNLOCK(mbhc);
+		report_stage = 1;
 	}
 
 	/*
@@ -869,6 +886,7 @@ correct_plug_type:
 					wcd_mbhc_find_plug_and_report(mbhc,
 								    plug_type);
 					WCD_MBHC_RSC_UNLOCK(mbhc);
+					report_stage = 2;
 					continue;
 				} else if (spl_hs_reported)
 					continue;
@@ -945,6 +963,7 @@ report:
 	WCD_MBHC_RSC_LOCK(mbhc);
 	wcd_mbhc_find_plug_and_report(mbhc, plug_type);
 	WCD_MBHC_RSC_UNLOCK(mbhc);
+	report_stage = 3;
 enable_supply:
 	/*
 	 * Set DETECTION_DONE bit for HEADSET and ANC_HEADPHONE,
@@ -1020,6 +1039,15 @@ exit:
 		mbhc->mbhc_cb->hph_pull_down_ctrl(component, true);
 
 	mbhc->mbhc_cb->lock_sleep(mbhc, false);
+	if (!report_stage) {
+		pr_err("%s: Not reporting plug [TF-HEADSET]\n", __func__);
+#if IS_ENABLED(CONFIG_MIEV)
+		mievent = cdev_tevent_alloc(906005003);
+		cdev_tevent_add_int(mievent, "MbhcStage", 1);
+		cdev_tevent_write(mievent);
+		cdev_tevent_destroy(mievent);
+#endif
+	}
 	pr_debug("%s: leave\n", __func__);
 }
 

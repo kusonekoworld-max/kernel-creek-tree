@@ -18,37 +18,37 @@ endif
 ifeq ($(KERNEL_BUILD), 0)
 	ifeq ($(CONFIG_ARCH_SM6150), y)
 		include $(AUDIO_ROOT)/config/sm6150auto.conf
-		export
+		# export (make >= 4.4 expands every exported rule inside $$(shell))
 		INCS    +=  -include $(AUDIO_ROOT)/config/sm6150autoconf.h
 	endif
 	ifeq ($(CONFIG_ARCH_TRINKET), y)
 		include $(AUDIO_ROOT)/config/sm6150auto.conf
-		export
+		# export (make >= 4.4 expands every exported rule inside $$(shell))
 		INCS    +=  -include $(AUDIO_ROOT)/config/sm6150autoconf.h
 	endif
 	ifeq ($(CONFIG_ARCH_SM8150), y)
 		include $(AUDIO_ROOT)/config/sm8150auto.conf
-		export
+		# export (make >= 4.4 expands every exported rule inside $$(shell))
 		INCS    +=  -include $(AUDIO_ROOT)/config/sm8150autoconf.h
 	endif
 	ifeq ($(CONFIG_ARCH_SDMSHRIKE), y)
 		include $(AUDIO_ROOT)/config/sm8150auto.conf
-		export
+		# export (make >= 4.4 expands every exported rule inside $$(shell))
 		INCS    +=  -include $(AUDIO_ROOT)/config/sm8150autoconf.h
 	endif
 	ifeq ($(CONFIG_ARCH_SDXLEMUR), y)
 		include $(AUDIO_ROOT)/config/sdxlemurauto.conf
-		export
+		# export (make >= 4.4 expands every exported rule inside $$(shell))
 		INCS    +=  -include $(AUDIO_ROOT)/config/sdxlemurautoconf.h
 	endif
 	ifeq ($(CONFIG_ARCH_SDXPINN), y)
 		include $(AUDIO_ROOT)/config/sdxpinnauto.conf
-		export
+		# export (make >= 4.4 expands every exported rule inside $$(shell))
 		INCS    +=  -include $(AUDIO_ROOT)/config/sdxpinnautoconf.h
 	endif
 	ifeq ($(CONFIG_ARCH_SDXBAAGHA), y)
 		include $(AUDIO_ROOT)/config/sdxbaaghaauto.conf
-		export
+		# export (make >= 4.4 expands every exported rule inside $$(shell))
 		INCS    +=  -include $(AUDIO_ROOT)/config/sdxbaaghaautoconf.h
 	endif
 endif

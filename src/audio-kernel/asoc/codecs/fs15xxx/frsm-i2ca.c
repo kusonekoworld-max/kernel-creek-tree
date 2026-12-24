@@ -23,6 +23,9 @@
 #if IS_ENABLED(CONFIG_SND_SOC_FRSM_AMP)
 #include "frsm-i2c-amp.h"
 #include "spkr-amp-mngr.h"
+#if IS_ENABLED(CONFIG_MIEV)
+#include <miev/mievent.h>
+#endif
 #endif
 
 #define FRSM_I2C_NAME    "frsm_i2ca"
@@ -892,6 +895,10 @@ Failed:
 	return frsm_amp_relatch_addr(frsm_dev);
 }
 
+#if IS_ENABLED(CONFIG_MIEV)
+int mievent_report(unsigned int eventid, const char *keyword, struct device *dev);
+#endif
+
 static int frsm_i2c_dev_init(struct frsm_dev *frsm_dev)
 {
 	int ret;
@@ -1201,3 +1208,34 @@ MODULE_VERSION(FRSM_I2C_VERSION);
 MODULE_LICENSE("GPL");
 #endif // ndef FRSM_DRV_2IN1_SUPPORT
 #endif // ndef CONFIG_FRSM_COMPAT_EXPORT
+
+#if IS_ENABLED(CONFIG_MIEV)
+int mievent_report(unsigned int eventid, const char *keyword, struct device *dev)
+{
+	struct misight_mievent *mievent;
+	char *i2c_info;
+	size_t len = strlen(kobject_name(&dev->kobj)) + 1;
+
+	i2c_info = kmalloc(len, GFP_KERNEL);
+	if (!i2c_info) {
+		dev_err(dev, "%s: Failed to allocate memory for i2c_info\n", __func__);
+		return -ENOMEM;
+	}
+	snprintf(i2c_info, len, "%s", kobject_name(&dev->kobj));
+	dev_info(dev, "%s: reg = %s, KeyWord = %s DFS report\n", __func__, i2c_info, keyword);
+
+	mievent = cdev_tevent_alloc(eventid);
+	if (!mievent) {
+		dev_err(dev, "%s: Failed to allocate mievent\n", __func__);
+		kfree(i2c_info);
+		return -ENOMEM;
+	}
+	cdev_tevent_add_str(mievent, "I2cAddress", i2c_info);
+	cdev_tevent_add_str(mievent, "Keyword", keyword);
+	cdev_tevent_write(mievent);
+	cdev_tevent_destroy(mievent);
+	kfree(i2c_info);
+
+	return 0;
+}
+#endif

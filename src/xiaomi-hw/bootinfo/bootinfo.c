@@ -56,6 +56,7 @@ static const char * const reset_reasons[RS_REASON_MAX] = {
 static struct kobject *bootinfo_kobj;
 static char powerup_reason[MAX_CMDLINE_PARAM_LEN];
 static char powerdown_reason[MAX_CMDLINE_PARAM_LEN];
+static char current_pu_reason_str[MAX_CMDLINE_PARAM_LEN];
 u32 pu_reason = 0;
 u32 pd_reason = 0;
 
@@ -100,65 +101,70 @@ static int get_powerdown_reason(char *buf)
 static ssize_t powerup_reason_show(struct kobject *kobj,
 			struct kobj_attribute *attr, char *buf)
 {
-	char *s = buf;
 	int pu_reason_index = PU_REASON_MAX;
-	u64 reset_reason;
+	u32 reset_reason;
 	int reset_reason_index = RS_REASON_MAX;
-	get_powerup_reason(powerup_reason);
-        get_powerdown_reason(powerdown_reason);
-	if (((pu_reason & BIT(PU_REASON_EVENT_HWRST))
-		&& (pd_reason & BIT(PD_REASON_EVENT_PS_HOLD))) ||
-		(pu_reason & BIT(PU_REASON_EVENT_WARMRST))) {
-		reset_reason = pu_reason >> 16;
-		reset_reason_index =
-		find_first_bit((unsigned long *)&reset_reason,
-				sizeof(reset_reason)*BITS_PER_BYTE);
-		if (reset_reason_index < RS_REASON_MAX
-			&& reset_reason_index >= 0) {
-			if (reset_reason_index == RS_REASON_EVENT_FASTBOOT)
-				reset_reason_index = RS_REASON_EVENT_NORMAL;
-			s += snprintf(s,
-				strlen(reset_reasons[reset_reason_index]) + 2,
-				"%s\n", reset_reasons[reset_reason_index]);
-			pr_err("%s: rs_reason [0x%x], first non-zero bit %d\n",
-				__func__, reset_reason, reset_reason_index);
+
+	if (strlen(current_pu_reason_str) == 0) {
+		get_powerup_reason(powerup_reason);
+		get_powerdown_reason(powerdown_reason);
+		if (((pu_reason & BIT(PU_REASON_EVENT_HWRST))
+			&& (pd_reason & BIT(PD_REASON_EVENT_PS_HOLD))) ||
+			(pu_reason & BIT(PU_REASON_EVENT_WARMRST))) {
+			reset_reason = pu_reason >> 16;
+			reset_reason_index =
+			find_first_bit((unsigned long *)&reset_reason,
+					sizeof(reset_reason)*BITS_PER_BYTE);
+			if (reset_reason_index < RS_REASON_MAX
+				&& reset_reason_index >= 0) {
+				if (reset_reason_index == RS_REASON_EVENT_FASTBOOT)
+					reset_reason_index = RS_REASON_EVENT_NORMAL;
+				snprintf(current_pu_reason_str,
+					strlen(reset_reasons[reset_reason_index]) + 2,
+					"%s", reset_reasons[reset_reason_index]);
+				goto out;
+			};
+		}
+		if (pd_reason & BIT(PD_REASON_EVENT_KPDPWR))
+			pu_reason_index = PU_REASON_EVENT_LPK;
+		else if (pu_reason & BIT(PU_REASON_EVENT_HWRST))
+			pu_reason_index = PU_REASON_EVENT_HWRST;
+		else if (pu_reason & BIT(PU_REASON_EVENT_SMPL))
+			pu_reason_index = PU_REASON_EVENT_SMPL;
+		else if (pu_reason & BIT(PU_REASON_EVENT_RTC))
+			pu_reason_index = PU_REASON_EVENT_RTC;
+		else if (pu_reason & BIT(PU_REASON_EVENT_USB_CHG))
+			pu_reason_index = PU_REASON_EVENT_USB_CHG;
+		else if (pu_reason & BIT(PU_REASON_EVENT_DC_CHG))
+			pu_reason_index = PU_REASON_EVENT_DC_CHG;
+		else if (pu_reason & BIT(PU_REASON_EVENT_KPD))
+			pu_reason_index = PU_REASON_EVENT_KPD;
+		else if (pu_reason & BIT(PU_REASON_EVENT_PON1))
+			pu_reason_index = PU_REASON_EVENT_PON1;
+		if (pu_reason_index < PU_REASON_MAX && pu_reason_index >= 0) {
+			snprintf(current_pu_reason_str,
+				strlen(powerup_reasons[pu_reason_index]) + 2,
+				"%s", powerup_reasons[pu_reason_index]);
 			goto out;
-		};
+		}
+		strcpy(current_pu_reason_str, "unknown reboot");
 	}
-	if (pd_reason & BIT(PD_REASON_EVENT_KPDPWR))
-		pu_reason_index = PU_REASON_EVENT_LPK;
-	else if (pu_reason & BIT(PU_REASON_EVENT_HWRST))
-		pu_reason_index = PU_REASON_EVENT_HWRST;
-	else if (pu_reason & BIT(PU_REASON_EVENT_SMPL))
-		pu_reason_index = PU_REASON_EVENT_SMPL;
-	else if (pu_reason & BIT(PU_REASON_EVENT_RTC))
-		pu_reason_index = PU_REASON_EVENT_RTC;
-	else if (pu_reason & BIT(PU_REASON_EVENT_USB_CHG))
-		pu_reason_index = PU_REASON_EVENT_USB_CHG;
-	else if (pu_reason & BIT(PU_REASON_EVENT_DC_CHG))
-		pu_reason_index = PU_REASON_EVENT_DC_CHG;
-	else if (pu_reason & BIT(PU_REASON_EVENT_KPD))
-		pu_reason_index = PU_REASON_EVENT_KPD;
-	else if (pu_reason & BIT(PU_REASON_EVENT_PON1))
-		pu_reason_index = PU_REASON_EVENT_PON1;
-	if (pu_reason_index < PU_REASON_MAX && pu_reason_index >= 0) {
-		s += snprintf(s, strlen(powerup_reasons[pu_reason_index]) + 2,
-				"%s\n", powerup_reasons[pu_reason_index]);
-		pr_err("%s: pu_reason [0x%x] index %d\n",
-			__func__, pu_reason, pu_reason_index);
-		goto out;
-	}
-	s += snprintf(s, 15, "unknown reboot\n");
 out:
-	return (s - buf);
+	return snprintf(buf, strlen(current_pu_reason_str) + 2,
+			"%s\n", current_pu_reason_str);
+}
+
+static ssize_t powerup_reason_store(struct kobject *kobj,
+			struct kobj_attribute *attr, const char *buf, size_t count)
+{
+	sscanf(buf, "%s", current_pu_reason_str);
+	return count;
 }
 
 static ssize_t powerup_reason_details_show(struct kobject *kobj,
 			struct kobj_attribute *attr, char *buf)
 {
 	get_powerup_reason(powerup_reason);
-  	pr_err("%s: pu_reason = 0x%x\n",
-			__func__, pu_reason);
 	return snprintf(buf, 11, "0x%x\n", pu_reason);
 }
 
@@ -203,7 +209,14 @@ static ssize_t poweroff_reason_details_show(struct kobject *kobj,
 	return snprintf(buf, 11, "0x%x\n", pd_reason);
 }
 
-bootinfo_attr(powerup_reason);
+static struct kobj_attribute powerup_reason_attr = {
+	.attr	= {
+		.name = "powerup_reason",
+		.mode = 0644,
+	},
+	.show	= powerup_reason_show,
+	.store	= powerup_reason_store,
+};
 bootinfo_attr(powerup_reason_details);
 bootinfo_attr(poweroff_reason);
 bootinfo_attr(poweroff_reason_details);

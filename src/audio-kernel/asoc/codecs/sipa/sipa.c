@@ -56,6 +56,9 @@
 #include "sipa_tuning_if.h"
 #include "sipa_91xx.h"
 #include "sipa_parameter.h"
+#if IS_ENABLED(CONFIG_MIEV)
+#include <miev/mievent.h>
+#endif
 
 #define SIPA_NAME							("sipa")
 #define SIPA_I2C_NAME						(SIPA_NAME)
@@ -2140,6 +2143,10 @@ extern int lct_audio_info_set_pa_name(const char *pa_name, int count);
 #endif
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(6,6,0))
+#if IS_ENABLED(CONFIG_MIEV)
+int mievent_report(unsigned int eventid, const char *keyword, struct device *dev);
+#endif
+
 int sipa_i2c_probe(
 	struct i2c_client *client,
 	const struct i2c_device_id *id)
@@ -2205,6 +2212,9 @@ int sipa_i2c_probe(
 		get_one_available_chip_type(si_pa->chip_type));
 	if (IS_ERR(si_pa->regmap)) {
 		pr_err("[  err][%s] %s: regmap_init_i2c error !!! \r\n",LOG_FLAG, __func__);
+#if IS_ENABLED(CONFIG_MIEV)
+		mievent_report(906001353, "PA i2c exception", &client->dev);
+#endif
 		return PTR_ERR(si_pa->regmap);
 	}
 
@@ -2279,6 +2289,9 @@ int sipa_i2c_probe(
 #endif
 		if (ret < 0) {
 			dev_err(&client->dev, "Failed to register sia91xx: %d\n", ret);
+#if IS_ENABLED(CONFIG_MIEV)
+			mievent_report(906001351, "PA internal exception", &client->dev);
+#endif
 			return ret;
 		}
 		pr_info("[info][%s] snd_soc_register_codec ret = %d !\n", __func__, ret);
@@ -2296,6 +2309,37 @@ int sipa_i2c_probe(
 	return 0;
 }
 EXPORT_SYMBOL(sipa_i2c_probe);
+
+#if IS_ENABLED(CONFIG_MIEV)
+int mievent_report(unsigned int eventid, const char *keyword, struct device *dev)
+{
+	struct misight_mievent *mievent;
+	char *i2c_info;
+	size_t len = strlen(kobject_name(&dev->kobj)) + 1;
+
+	i2c_info = kmalloc(len, GFP_KERNEL);
+	if (!i2c_info) {
+		dev_err(dev, "%s: Failed to allocate memory for i2c_info\n", __func__);
+		return -ENOMEM;
+	}
+	snprintf(i2c_info, len, "%s", kobject_name(&dev->kobj));
+	dev_info(dev, "%s: reg = %s, KeyWord = %s DFS report\n", __func__, i2c_info, keyword);
+
+	mievent = cdev_tevent_alloc(eventid);
+	if (!mievent) {
+		dev_err(dev, "%s: Failed to allocate mievent\n", __func__);
+		kfree(i2c_info);
+		return -ENOMEM;
+	}
+	cdev_tevent_add_str(mievent, "I2cAddress", i2c_info);
+	cdev_tevent_add_str(mievent, "Keyword", keyword);
+	cdev_tevent_write(mievent);
+	cdev_tevent_destroy(mievent);
+	kfree(i2c_info);
+
+	return 0;
+}
+#endif
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(6,1,0))
 int sipa_i2c_remove(

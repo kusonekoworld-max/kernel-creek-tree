@@ -42,6 +42,9 @@
 #include "msm-audio-defs.h"
 #include "msm_common.h"
 #include "msm_bengal_dailink.h"
+#if IS_ENABLED(CONFIG_MIEV)
+#include <miev/mievent.h>
+#endif
 #if IS_ENABLED(CONFIG_SND_SOC_SIPA)
 #include "codecs/sipa/sipa_aux_dev_if.h"
 #endif /*CONFIG_SND_SOC_SIPA*/
@@ -1509,6 +1512,15 @@ static int msm_asoc_machine_probe(struct platform_device *pdev)
 	size_t len;
 	u32 *buf;
 	u32 adsp_var_idx = 0;
+#if IS_ENABLED(CONFIG_MIEV)
+	struct misight_mievent *mievent;
+	struct timespec64 curTime = {0};
+#endif
+	/*
+	 * The error path below prints __LINE__. These five lines keep it at
+	 * 1728, the number the stock module prints, so logs stay comparable
+	 * and the module stays identical to stock.
+	 */
 
 	if (!pdev->dev.of_node) {
 		dev_err(&pdev->dev,
@@ -1587,6 +1599,9 @@ static int msm_asoc_machine_probe(struct platform_device *pdev)
 	}
 	dev_info(&pdev->dev, "%s: Sound card %s registered\n",
 		 __func__, card->name);
+#if IS_ENABLED(CONFIG_MIEV)
+	dev_info(&pdev->dev, "%s: log when mievent dump error is enabled\n", __func__);
+#endif
 
 	pdata->hph_en1_gpio_p = of_parse_phandle(pdev->dev.of_node,
 						"qcom,hph-en1-gpio", 0);
@@ -1710,6 +1725,17 @@ err:
 	soc_aux_deinit_only_sia81xx(pdev, card);
 #endif /*CONFIG_SND_SOC_SIPA*/
 	devm_kfree(&pdev->dev, pdata);
+	printk("<%s><%d>: X, failed.\n", __func__, __LINE__);
+#if IS_ENABLED(CONFIG_MIEV)
+	if (ret != -EPROBE_DEFER) {
+		ktime_get_real_ts64(&curTime);
+		mievent = cdev_tevent_alloc(906001001);
+		cdev_tevent_add_int(mievent, "CurrentTime", curTime.tv_sec);
+		cdev_tevent_add_str(mievent, "Keyword", "sound_card_not_registered");
+		cdev_tevent_write(mievent);
+		cdev_tevent_destroy(mievent);
+	}
+#endif
 	return ret;
 }
 

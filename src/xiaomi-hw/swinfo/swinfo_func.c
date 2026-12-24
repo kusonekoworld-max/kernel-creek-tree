@@ -38,7 +38,7 @@ asm (
 extern char platform_kernel_config_data;
 extern char platform_kernel_config_data_end;
 
-#define MAX_CMDLINE_PARAM_LEN 128
+#define MAX_CMDLINE_PARAM_LEN 64
 static char build_fingerprint[MAX_CMDLINE_PARAM_LEN] = {0};
 
 struct proc_dir_entry *entry_swinfo = NULL;

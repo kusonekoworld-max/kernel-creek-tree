@@ -31,6 +31,9 @@
 #include <linux/msm_audio.h>
 #include <soc/qcom/secure_buffer.h>
 #include <bindings/qcom,gpr.h>
+#if IS_ENABLED(CONFIG_MIEV)
+#include <miev/mievent.h>
+#endif
 
 #define MSM_AUDIO_ION_PROBED (1 << 0)
 
@@ -568,6 +571,10 @@ void msm_audio_get_handle(int fd, void **handle)
  *
  * Returns 0 on success or error on failure
  */
+#if IS_ENABLED(CONFIG_MIEV)
+int mievent_report(unsigned int eventid, int status);
+#endif
+
 static int msm_audio_ion_import(struct dma_buf **dma_buf, int fd,
 			unsigned long *ionflag, size_t bufsz,
 			dma_addr_t *paddr, size_t *plen, struct dma_buf_map *dma_vmap,
@@ -607,6 +614,9 @@ static int msm_audio_ion_import(struct dma_buf **dma_buf, int fd,
 		rc = msm_audio_ion_buf_map(*dma_buf, paddr, plen, dma_vmap, ion_data);
 		if (rc) {
 			pr_err("%s: failed to map ION buf, rc = %d\n", __func__, rc);
+#if IS_ENABLED(CONFIG_MIEV)
+			mievent_report(906001431, rc);
+#endif
 			goto err;
 		}
 		pr_debug("%s: mapped address = %pK, size=%zd\n", __func__,
@@ -1295,5 +1305,22 @@ void msm_audio_ion_exit(void)
 
 module_init(msm_audio_ion_init);
 module_exit(msm_audio_ion_exit);
+
+#if IS_ENABLED(CONFIG_MIEV)
+int mievent_report(unsigned int eventid, int status)
+{
+	struct misight_mievent *mievent = cdev_tevent_alloc(eventid);
+
+	if (!mievent) {
+		pr_err("%s: Failed to allocate mievent\n", __func__);
+		return -ENOMEM;
+	}
+	cdev_tevent_add_int(mievent, "Status", status);
+	cdev_tevent_write(mievent);
+	cdev_tevent_destroy(mievent);
+
+	return 0;
+}
+#endif
 MODULE_DESCRIPTION("MSM Audio ION module");
 MODULE_LICENSE("GPL v2");

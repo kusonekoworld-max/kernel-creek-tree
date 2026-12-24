@@ -27,6 +27,9 @@
 #include "wcd-mbhc-legacy.h"
 #include "wcd-mbhc-adc.h"
 #include <asoc/wcd-mbhc-v2-api.h>
+#if IS_ENABLED(CONFIG_MIEV)
+#include <miev/mievent.h>
+#endif
 
 static const unsigned int mbhc_ext_dev_supported_table[] = {
 	EXTCON_JACK_MICROPHONE,
@@ -591,6 +594,9 @@ void wcd_mbhc_report_plug(struct wcd_mbhc *mbhc, int insertion,
 	bool is_pa_on = false;
 	u8 fsm_en = 0;
 	int extdev_type = 0;
+#if IS_ENABLED(CONFIG_MIEV)
+	struct misight_mievent *mievent;
+#endif
 //ADD: Audio_UsbHeadsetDirection
 #if IS_ENABLED(CONFIG_QCOM_FSA4480_I2C)
 	int rc = 0;
@@ -787,6 +793,20 @@ void wcd_mbhc_report_plug(struct wcd_mbhc *mbhc, int insertion,
 				pr_debug("%s: Marking jack type as SND_JACK_LINEOUT\n",
 				__func__);
 			}
+			if (mbhc->hph_type == WCD_MBHC_HPH_STEREO &&
+			    ((mbhc->zl > mbhc->zr) ? (mbhc->zl - mbhc->zr) :
+						     (mbhc->zr - mbhc->zl)) > 500) {
+				pr_warn("%s: The impedance difference is too large, zl %d, zr %d\n",
+					__func__, mbhc->zl, mbhc->zr);
+#if IS_ENABLED(CONFIG_MIEV)
+				mievent = cdev_tevent_alloc(906005004);
+				cdev_tevent_add_int(mievent, "MbhcStage", 1);
+				cdev_tevent_add_int(mievent, "LeftImpedance", mbhc->zl);
+				cdev_tevent_add_int(mievent, "RightImpedance", mbhc->zr);
+				cdev_tevent_write(mievent);
+				cdev_tevent_destroy(mievent);
+#endif
+			}
 		}
 
 		/* Do not calculate impedance again for lineout
@@ -893,6 +913,9 @@ void wcd_mbhc_find_plug_and_report(struct wcd_mbhc *mbhc,
 	bool anc_mic_found = false;
 	enum snd_jack_types jack_type;
 	int ret = 0;
+#if IS_ENABLED(CONFIG_MIEV)
+	struct misight_mievent *mievent;
+#endif
 
 	if (mbhc->deinit_in_progress) {
 		pr_info("%s: mbhc deinit in progess: ignore report\n", __func__);
@@ -973,6 +996,13 @@ void wcd_mbhc_find_plug_and_report(struct wcd_mbhc *mbhc,
 	} else {
 		WARN(1, "Unexpected current plug_type %d, plug_type %d\n",
 		     mbhc->current_plug, plug_type);
+#if IS_ENABLED(CONFIG_MIEV)
+		mievent = cdev_tevent_alloc(906005005);
+		cdev_tevent_add_int(mievent, "MbhcStage", 1);
+		cdev_tevent_add_int(mievent, "PlugType", plug_type);
+		cdev_tevent_write(mievent);
+		cdev_tevent_destroy(mievent);
+#endif
 	}
 exit:
 	pr_debug("%s: leave\n", __func__);
@@ -1936,6 +1966,9 @@ int wcd_mbhc_init(struct wcd_mbhc *mbhc, struct snd_soc_component *component,
 	int gnd_swh = 0;
 	u32 hph_moist_config[3];
 	struct snd_soc_card *card = component->card;
+#if IS_ENABLED(CONFIG_MIEV)
+	struct misight_mievent *mievent;
+#endif
 	const char *hph_switch = "qcom,msm-mbhc-hphl-swh";
 	const char *gnd_switch = "qcom,msm-mbhc-gnd-swh";
 	const char *hs_thre = "qcom,msm-mbhc-hs-mic-max-threshold-mv";
@@ -1945,6 +1978,13 @@ int wcd_mbhc_init(struct wcd_mbhc *mbhc, struct snd_soc_component *component,
 
 	ret = of_property_read_u32(card->dev->of_node, hph_switch, &hph_swh);
 	if (ret) {
+#if IS_ENABLED(CONFIG_MIEV)
+		mievent = cdev_tevent_alloc(906005001);
+		cdev_tevent_add_int(mievent, "MbhcStage", 0);
+		cdev_tevent_add_int(mievent, "MissingNodeType", 0);
+		cdev_tevent_write(mievent);
+		cdev_tevent_destroy(mievent);
+#endif
 		dev_err(card->dev,
 			"%s: missing %s in dt node\n", __func__, hph_switch);
 		goto err;
@@ -1952,6 +1992,13 @@ int wcd_mbhc_init(struct wcd_mbhc *mbhc, struct snd_soc_component *component,
 
 	ret = of_property_read_u32(card->dev->of_node, gnd_switch, &gnd_swh);
 	if (ret) {
+#if IS_ENABLED(CONFIG_MIEV)
+		mievent = cdev_tevent_alloc(906005001);
+		cdev_tevent_add_int(mievent, "MbhcStage", 0);
+		cdev_tevent_add_int(mievent, "MissingNodeType", 1);
+		cdev_tevent_write(mievent);
+		cdev_tevent_destroy(mievent);
+#endif
 		dev_err(card->dev,
 			"%s: missing %s in dt node\n", __func__, gnd_switch);
 		goto err;
