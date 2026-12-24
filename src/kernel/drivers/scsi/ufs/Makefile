@@ -17,6 +17,14 @@ obj-$(CONFIG_SCSI_UFS_DWC_TC_PLATFORM) += tc-dwc-g210-pltfrm.o ufshcd-dwc.o tc-d
 obj-$(CONFIG_SCSI_UFS_CDNS_PLATFORM) += cdns-pltfrm.o
 obj-$(CONFIG_SCSI_UFS_QCOM) += ufs_qcom.o
 ufs_qcom-y += ufs-qcom.o
+ufs_qcom-y += ../mi_ufs/mi_ufshcd-pltfrm.o
+# Xiaomi links its own copy of the UFS core into ufs_qcom.ko (the builtin core stays unused)
+ufs_qcom-y += ../mi_ufs/mi_ufshcd.o ../mi_ufs/mi_ufs-sysfs.o ../mi_ufs/ffu/mi_ufs_ffu.o
+ufs_qcom-y += $(addprefix ../mi_ufs/cld/,mi_cld_sysfs.o mi_cld.o hynix_cld.o samsung_cld.o kioxia_cld.o micron_cld.o wdc_cld.o ymtc_cld.o hg_cld.o)
+ufs_qcom-$(CONFIG_DEBUG_FS) += ../mi_ufs/mi_ufs-debugfs.o
+ufs_qcom-$(CONFIG_SCSI_UFS_BSG) += ../mi_ufs/mi_ufs_bsg.o
+ufs_qcom-$(CONFIG_SCSI_UFS_CRYPTO) += ../mi_ufs/mi_ufshcd-crypto.o
+ufs_qcom-$(CONFIG_SCSI_UFS_HPB) += ../mi_ufs/mi_ufshpb.o
 ufs_qcom-$(CONFIG_SCSI_UFS_CRYPTO) += ufs-qcom-ice.o
 obj-$(CONFIG_SCSI_UFS_EXYNOS) += ufs-exynos.o
 obj-$(CONFIG_SCSI_UFSHCD_PCI) += ufshcd-pci.o

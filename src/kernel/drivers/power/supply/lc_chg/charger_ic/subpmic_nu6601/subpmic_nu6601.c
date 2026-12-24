@@ -1763,7 +1763,7 @@ static int nu6601_pd_request_otg(struct charger_dev *subpmic_dev, bool en)
         struct nu6601_charger *chg = charger_get_private(subpmic_dev);
 
 	if (en)
-            nu6601_set_otg_current(subpmic_dev, 1500);
+            nu6601_set_otg_current(subpmic_dev, 2000);
         return nu6601_request_otg(chg, 0, en, false);
 }
 
@@ -2942,7 +2942,7 @@ static int nu6601_charger_init_setting(struct nu6601_charger *chg)
 
 	ret |= nu6601_set_otg_volt(chg->subpmic_dev, chg->chg_cfg.otg_vol);
 
-	ret |= nu6601_set_otg_current(chg->subpmic_dev, 1500);
+	ret |= nu6601_set_otg_current(chg->subpmic_dev, 2000);
 
 	// ret |= nu6601_adc_start(chg, false);
 
@@ -3640,6 +3640,8 @@ static int nu6601_charger_probe(struct platform_device *pdev)
 	//schedule_delayed_work(&chg->dump_reg_work, msecs_to_jiffies(10000));
 
 	nu6601_update_state(chg);
+	if ((chg->state.vbus_type == VBUS_TYPE_SDP) && (chg->state.online))
+		schedule_delayed_work(&chg->sdp_chg_work, msecs_to_jiffies(5000));
 	charger_changed(chg->subpmic_dev);
 	g_subpmic_nu6601 = chg;
 	dev_info(&pdev->dev, "%s: successfully\n", __func__);

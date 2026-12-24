@@ -15,7 +15,7 @@
 #include "../lc_printk.h"
 #ifdef TAG
 #undef TAG
-#define  TAG "[jeita]"
+#define  TAG "[LC_CHG][jeita]"
 #endif
 
 
@@ -178,6 +178,8 @@ static int handle_jeita(struct lc_jeita_info *chip)
 	int normal_fv = 0;
 	int ffc_fv =0;
 	static int temp_stop_flag = 0;
+	int manufacturer_id;
+	int thermal_fcc;
 
 	if (!is_batt_available(chip)) {
 		pr_err("failed to get batt psy\n");
@@ -233,7 +235,7 @@ static int handle_jeita(struct lc_jeita_info *chip)
 	}
 	vol_now = pval.intval / 1000;
 
-	if (temp_now < 0) {
+	if (temp_now < 100) {
 		charger_set_rechg_volt(chip->charger, LOW_TEMP_RECHG_OFFSET);
 	} else {
 		charger_set_rechg_volt(chip->charger, NOR_TEMP_RECHG_OFFSET);
@@ -245,9 +247,9 @@ static int handle_jeita(struct lc_jeita_info *chip)
 	}
 	capacity = pval.intval;
 
-	if (chip->pd_verifed && (g_policy->sm == PM_STATE_CHARGERPUMP_CC_CV || g_policy->cp_charge_done)) {
+	if (chip->pd_verifed) {
 		fastcharge_mode = fast_charge_status(temp_now);
-		if (capacity >= 95 && manager->first_plug == 1 && fastcharge_mode == 1) {
+		if (capacity >= 95 && (manager->first_plug == 1 || manager->thermal_limit) && fastcharge_mode == 1) {
 			fastcharge_mode =0;
 			lc_info("capacity > 95, set fastcharge_mode 0\n");
 		}
@@ -272,10 +274,13 @@ static int handle_jeita(struct lc_jeita_info *chip)
 		return 0;
 	}
 
+	manufacturer_id = charger_get_manufacturer(manager->charger);
+	lc_info("manufacturer_id=%d\n", manufacturer_id);
 	if (warm_stop_charge) {
 		if(vol_now >= TEMP_45_TO_56_VOL)
 			vote(chip->total_fcc_votable, JEITA_VOTER, true, 0);
-		vote(chip->fv_votable, JEITA_VOTER, true, 4100);
+		if (manufacturer_id != 0x62 || vol_now < 4150)	/* not on sc6601A above 4.15 V */
+			vote(chip->fv_votable, JEITA_VOTER, true, 4100);
 		lc_info("warm_stop_charge = true, stop charge1");
 		return 0;
 	}
@@ -438,8 +443,16 @@ static int handle_jeita(struct lc_jeita_info *chip)
 			lc_info("recharge due to fv change \n");
 		}
 	}
+	thermal_fcc = get_client_vote(chip->total_fcc_votable, TEMP_THERMAL_DAEMON_VOTER);
+	if (thermal_fcc > 0 && thermal_fcc < chip->iterm_curr && capacity > 95) {
+		lc_info("switch normal charging due to Thermal limit \n");
+		manager->thermal_limit = true;
+		chip->iterm_curr = thermal_fcc;
+	}
 	charger_is_charge_done(chip->charger, &(chip->is_charge_done));
 	vote(chip->iterm_votable, ITER_VOTER, true, chip->iterm_curr);
+	if (manager->thermal_limit)
+		mdelay(300);
 	vote(chip->fv_votable, JEITA_VOTER, true, chip->fv);
 
 	lc_info("pd_verifed = %d %d %d cp_charge_done = %d, jeita_index = %d, curr_offset = %d, battery_id = %d ,is_charge_done = %d ibat = %d\n",

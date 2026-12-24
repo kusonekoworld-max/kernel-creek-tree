@@ -810,5 +810,7 @@ static int __init adapter_class_init(void)
 subsys_initcall(adapter_class_init);
 module_exit(adapter_class_exit);
 
+MODULE_DESCRIPTION("Xiaomi Adapter Class Device");
+MODULE_AUTHOR("getian@xiaomi.com");
 MODULE_LICENSE("GPL");
 

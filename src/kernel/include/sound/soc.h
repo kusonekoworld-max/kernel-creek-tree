@@ -247,7 +247,7 @@
 	.get = xhandler_get, .put = xhandler_put, \
 	.private_value = (unsigned long)&(struct soc_multi_mixer_control) \
 		{.reg = xreg, .shift = xshift, .rshift = xshift, .max = xmax, \
-		.count = xcount, .platform_max = xmax, .invert = xinvert} }
+		.count = xcount, .invert = xinvert} }
 #define SOC_SINGLE_EXT_TLV(xname, xreg, xshift, xmax, xinvert,\
 	 xhandler_get, xhandler_put, tlv_array) \
 {	.iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = xname, \

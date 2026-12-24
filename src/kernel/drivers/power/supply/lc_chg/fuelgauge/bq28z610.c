@@ -1073,8 +1073,7 @@ static int bq_battery_soc_smooth_tracking_new(struct bq_fg_chip *bq, int raw_soc
 	int sub_time = 0;
 	static ktime_t last_change_time = -1;
 	int change_delta = 0;
-	int  rc, charging_status, i=0, batt_ma_avg = 0;
-	union power_supply_propval pval = {0, };
+	int charging_status, i=0, batt_ma_avg = 0;
 	static int ibat_pos_count = 0;
 	struct timespec64 time;
 	ktime_t tmp_time = 0;
@@ -1090,14 +1089,7 @@ static int bq_battery_soc_smooth_tracking_new(struct bq_fg_chip *bq, int raw_soc
 	else if(batt_ma >= 0)
 		ibat_pos_count = 0;
 
-	rc = power_supply_get_property(bq->batt_psy,
-				POWER_SUPPLY_PROP_STATUS, &pval);
-	if (rc < 0) {
-		fg_info("smooth_new0:failed get batt staus\n");
-		return -EINVAL;
-	}
-	charging_status = pval.intval;
-	bq->bq_charging_status = pval.intval;
+	charging_status = bq->bq_charging_status;
 
 	if (bq->tbat < 150) {
 		bq->monitor_delay = FG_MONITOR_DELAY_3S;
@@ -1156,9 +1148,9 @@ static int bq_battery_soc_smooth_tracking_new(struct bq_fg_chip *bq, int raw_soc
 		}
 		fg_info("smooth_new6:sub_time= %d\n", sub_time);
 	} else {
-		system_soc = ((raw_soc + 97) / 98);
+		system_soc = ((raw_soc + 96) / 97);
 		if(system_soc > 99)
-			system_soc = 99;
+			system_soc = 100;
     }
 
     fg_info("smooth_new7: fisrt step, system_soc:%d, last_system_soc:%d, raw_soc:%d, batt_rsoc:%d\n",
@@ -1468,7 +1460,6 @@ static void fg_update_status(struct bq_fg_chip *bq)
 	static int last_soc = 0, last_temp = 0;
 	ktime_t time_now = -1;
 	union power_supply_propval pval = {0,};
-	int rc;
 	#if 0
         struct mtk_battery *gm;
 	#endif
@@ -1498,58 +1489,54 @@ static void fg_update_status(struct bq_fg_chip *bq)
 	mutex_unlock(&bq->data_lock);
 	fg_dbg("fg_update rsoc=%d, raw_soc=%d, vbat=%d, cycle_count=%d\n", bq->rsoc, bq->raw_soc, bq->vbat, bq->cycle_count);
 
+	time_now = ktime_get();
+	if (time_init != -1 && (time_now - time_init < 10000 )) {
+		bq->ui_soc = bq->rsoc;
+		goto out;
+	}
+
 	if (!battery_get_psy(bq)) {
 		fg_err("%s fg_update failed to get battery psy\n", bq->log_tag);
-		if (bq->is_eu_mode == true) {
-			bq->ui_soc = (bq->rsoc*100 + 100)/101;
-		} else {
-			bq->ui_soc = ((bq->raw_soc + 97) / 98);
-		}
-		return;
+		bq->bq_charging_status = POWER_SUPPLY_STATUS_DISCHARGING;
 	} else {
-		time_now = ktime_get();
-		if (time_init != -1 && (time_now - time_init < 10000 )) {
-			bq->ui_soc = bq->rsoc;
-			goto out;
-		}
-		rc = power_supply_get_property(
-			bq->batt_psy, POWER_SUPPLY_PROP_STATUS, &pval);
-		if (pval.intval != POWER_SUPPLY_STATUS_FULL)
-			bq->full_count = 0;
-		if (bq->is_eu_mode == true) {
-			bq->param.batt_ma = bq->ibat;
-			bq->param.batt_temp = bq->tbat;
-			bq->param.batt_raw_soc = bq->rsoc;
-			bq->param.batt_status = pval.intval;
-			bq_battery_soc_smooth_tracking_eea(bq);
-			bq->ui_soc = bq->param.batt_soc;
-		} else {
-			bq->ui_soc = bq_battery_soc_smooth_tracking_new(bq, bq->raw_soc, bq->rsoc, bq->ibat);
-		}
+		power_supply_get_property(bq->batt_psy, POWER_SUPPLY_PROP_STATUS, &pval);
+		bq->bq_charging_status = pval.intval;
+	}
+	if (bq->bq_charging_status != POWER_SUPPLY_STATUS_FULL)
+		bq->full_count = 0;
+	if (bq->is_eu_mode == true) {
+		bq->param.batt_ma = bq->ibat;
+		bq->param.batt_temp = bq->tbat;
+		bq->param.batt_raw_soc = bq->rsoc;
+		bq->param.batt_status = bq->bq_charging_status;
+		bq_battery_soc_smooth_tracking_eea(bq);
+		bq->ui_soc = bq->param.batt_soc;
+	} else {
+		bq->ui_soc = bq_battery_soc_smooth_tracking_new(bq, bq->raw_soc, bq->rsoc, bq->ibat);
+	}
 
-		if(bq->night_charging && bq->ui_soc > 80 && bq->ui_soc > last_soc){
-			bq->ui_soc = last_soc;
-			fg_err("%s last_soc = %d, night_charging = %d,\n", __func__, last_soc, bq->night_charging);
-		}
+	if(bq->night_charging && bq->ui_soc > 80 && bq->ui_soc > last_soc){
+		bq->ui_soc = last_soc;
+		fg_err("%s last_soc = %d, night_charging = %d,\n", __func__, last_soc, bq->night_charging);
+	}
 
-		goto out;
-		temp_soc = bq_battery_soc_smooth_tracking(bq, bq->raw_soc, bq->rsoc, bq->tbat, bq->ibat);
-		bq->ui_soc = bq_battery_soc_smooth_tracking_sencond(bq, bq->raw_soc, bq->rsoc, temp_soc);
+	goto out;
+	temp_soc = bq_battery_soc_smooth_tracking(bq, bq->raw_soc, bq->rsoc, bq->tbat, bq->ibat);
+	bq->ui_soc = bq_battery_soc_smooth_tracking_sencond(bq, bq->raw_soc, bq->rsoc, temp_soc);
 
 out:
-		fg_info("%s [FG_STATUS] [UISOC RSOC RAWSOC TEMP_SOC SOH] = [%d %d %d %d %d], [VBAT CELL0 CELL1 IBAT TBAT FC FAST_MODE] = [%d %d %d %d %d %d %d]\n", bq->log_tag,
-			bq->ui_soc, bq->rsoc, bq->raw_soc, temp_soc, bq->soh, bq->vbat, bq->cell_voltage[0], bq->cell_voltage[1], bq->ibat, bq->tbat, bq->batt_fc, bq->fast_chg);
+	fg_info("%s [FG_STATUS] [UISOC RSOC RAWSOC TEMP_SOC SOH] = [%d %d %d %d %d], [VBAT CELL0 CELL1 IBAT TBAT FC FAST_MODE] = [%d %d %d %d %d %d %d]\n", bq->log_tag,
+		bq->ui_soc, bq->rsoc, bq->raw_soc, temp_soc, bq->soh, bq->vbat, bq->cell_voltage[0], bq->cell_voltage[1], bq->ibat, bq->tbat, bq->batt_fc, bq->fast_chg);
 
-		delta_temp = abs(last_temp - bq->tbat);
-		if (bq->batt_psy && (last_soc != bq->ui_soc || delta_temp > 5 || bq->ui_soc == 0 || bq->rsoc == 0)) {
-			fg_err("%s last_soc = %d, last_temp = %d, delta_temp = %d\n", __func__, last_soc, last_temp, delta_temp);
-			power_supply_changed(bq->batt_psy);
-		}
-
-		last_soc = bq->ui_soc;
-		if (delta_temp > 5)
-			last_temp = bq->tbat;
+	delta_temp = abs(last_temp - bq->tbat);
+	if (bq->batt_psy && (last_soc != bq->ui_soc || delta_temp > 5 || bq->ui_soc == 0 || bq->rsoc == 0)) {
+		fg_err("%s last_soc = %d, last_temp = %d, delta_temp = %d\n", __func__, last_soc, last_temp, delta_temp);
+		power_supply_changed(bq->batt_psy);
 	}
+
+	last_soc = bq->ui_soc;
+	if (delta_temp > 5)
+		last_temp = bq->tbat;
 }
 
 #if IS_ENABLED(CONFIG_LC_ADAPTIVE_POWEROFF_VOLTAGE)
@@ -3179,7 +3166,7 @@ static ssize_t manufacturing_date_show(struct class *c,
 	ubuf[3] = bq->bat_sn[6];
 	// month
 	ubuf[4] = bq->bat_sn[7] <= '9' ? '0' : '1';
-	ubuf[5] = bq->bat_sn[7] <= '9' ? bq->bat_sn[7] : bq->bat_sn[7] - 'A';
+	ubuf[5] = bq->bat_sn[7] <= '9' ? bq->bat_sn[7] : bq->bat_sn[7] - 'A' + '0';
 	// day
 	ubuf[6] = bq->bat_sn[8];
 	ubuf[7] = bq->bat_sn[9];

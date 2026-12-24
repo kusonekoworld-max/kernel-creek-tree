@@ -493,4 +493,11 @@ config KHADAS_MCU_FAN_THERMAL
 	  If you say yes here you get support for the FAN controlled
 	  by the Microcontroller found on the Khadas VIM boards.
 
+config MI_THERMAL_INTERFACE
+	tristate "Xiaomi thermal control interface"
+	depends on QCOM_PANEL_EVENT_NOTIFIER && CPU_FREQ
+	help
+	  Sysfs nodes used by the vendor thermal daemon, and the board
+	  temperature notifier used by the charger driver.
+
 endif

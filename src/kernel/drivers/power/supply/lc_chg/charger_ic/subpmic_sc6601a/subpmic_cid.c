@@ -18,6 +18,7 @@
 //#include "subpmic_irq.h"
 #include "subpmic.h"
 #include "../../../../../usb/typec/tcpc/inc/tcpci_typec.h"
+#include "../../charger_policy/lc_charger_manager.h"
 
 #define SUBPMIC_CID_VERSION             "0.0.1"
 #define TYPEC_PORT_NAME                 "type_c_port0"
@@ -32,6 +33,8 @@ struct subpmic_cid_device {
     bool pd_ready;
     int part_no;
     struct tcpc_device *tcpc;
+    struct charger_manager *manager;
+    struct delayed_work cid_wait5s_work;
 };
 
 #define SUBPMIC_CID_FLAG            BIT(7)
@@ -40,13 +43,46 @@ struct subpmic_cid_device {
 #define SC6601_1P1_DEVICE_ID    0x61
 #define SC6601A_DEVICE_ID       0x62
 
+static void cid_wait5s_work(struct work_struct *work)
+{
+	struct subpmic_cid_device *sc = container_of(work, struct subpmic_cid_device, cid_wait5s_work.work);
+	struct charger_manager *manager = sc->manager;
+
+	if (manager && !manager->ui_cc_toggle && manager->cid_plugin &&
+	    !manager->typec_attach && !manager->audio_cctog) {
+		if (manager->swcid_bright) {
+			dev_info(sc->dev, "sc6601 switch to try snk mode\n");
+			tcpm_typec_change_role_postpone(sc->tcpc, TYPEC_ROLE_TRY_SNK, true);
+		} else {
+			dev_info(sc->dev, "sc6601 switch to snk mode\n");
+			tcpm_typec_change_role_postpone(sc->tcpc, TYPEC_ROLE_SNK, true);
+		}
+	}
+	pm_relax(sc->dev);
+}
+
 static void cid_detect_workfunc(struct work_struct *work)
 {
+    static struct power_supply *psy_usb;
+    int cid_plugin = 0;
     struct subpmic_cid_device *sc = container_of(work,
                 struct subpmic_cid_device, cid_work);
     int ret = 0;
     u8 state = 0;
     int typec_role = 0;
+
+	if (!sc->manager) {
+		if (!psy_usb) {
+			psy_usb = power_supply_get_by_name("usb");
+			if (!psy_usb)
+				dev_err(sc->dev, "%s get usb psy failed\n", __func__);
+		}
+		if (psy_usb) {
+			sc->manager = power_supply_get_drvdata(psy_usb);
+			if (!sc->manager)
+				dev_err(sc->dev, "%s get charger manager failed\n", __func__);
+		}
+	}
 
     while(!sc->pd_ready) {
         dev_err(sc->dev, "%s \n", __func__);
@@ -73,18 +109,41 @@ static void cid_detect_workfunc(struct work_struct *work)
 
         if (state & SUBPMIC_CID_FLAG) {
             dev_info(sc->dev, "cid detect plug-in\n");
-            if (sc->pd_ready) {
-                tcpm_typec_change_role_postpone(sc->tcpc, TYPEC_ROLE_TRY_SNK, true);
-            } else {
-                tcpm_typec_change_role_postpone(sc->tcpc, TYPEC_ROLE_TRY_SNK, false);
+            cid_plugin = 1;
+            if (!sc->manager || !sc->manager->ui_cc_toggle) {
+                dev_info(sc->dev, "cid cancel try snk mode\n");
+                if (sc->pd_ready) {
+                    tcpm_typec_change_role_postpone(sc->tcpc, TYPEC_ROLE_TRY_SNK, true);
+                } else {
+                    tcpm_typec_change_role_postpone(sc->tcpc, TYPEC_ROLE_TRY_SNK, false);
+                }
             }
         } else {
             dev_info(sc->dev, "cid detect plug-out\n");
-            tcpm_typec_change_role_postpone(sc->tcpc, TYPEC_ROLE_SNK, true);
+            cid_plugin = 0;
+            if (!sc->manager || !sc->manager->ui_cc_toggle) {
+                dev_info(sc->dev, "cid cancel set snk mode\n");
+                tcpm_typec_change_role_postpone(sc->tcpc, TYPEC_ROLE_SNK, true);
+            }
         }
         atomic_dec_if_positive(&sc->cid_pending);
         sc->pd_ready = true;
     } while(atomic_read(&sc->cid_pending));
+
+    if (sc->manager) {
+        if (!sc->manager->ui_cc_toggle) {
+            if (cid_plugin) {
+                dev_info(sc->dev, "sc6601 schedule cid work\n");
+                pm_stay_awake(sc->dev);
+                schedule_delayed_work(&sc->cid_wait5s_work, msecs_to_jiffies(5000));
+            } else {
+                dev_info(sc->dev, "sc6601 cancle cid work\n");
+                cancel_delayed_work(&sc->cid_wait5s_work);
+                pm_relax(sc->dev);
+            }
+        }
+        sc->manager->cid_plugin = cid_plugin;
+    }
 }
 
 static irqreturn_t subpmic_cid_alert_handler(int irq, void *data)
@@ -130,6 +189,8 @@ static int subpmic_cid_probe(struct platform_device *pdev)
 
     sc->dev = dev;
     platform_set_drvdata(pdev, sc);
+    device_init_wakeup(sc->dev, true);
+    INIT_DELAYED_WORK(&sc->cid_wait5s_work, cid_wait5s_work);
 
     ret = sc6601_detect_device(sc);
     if (ret == 0 && (sc->part_no == SC6601_DEVICE_ID || sc->part_no == SC6601_1P1_DEVICE_ID ||

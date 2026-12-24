@@ -175,26 +175,6 @@ int pd_dpm_send_source_caps(struct pd_port *pd_port)
     struct pd_port_power_caps *src_cap0 = &pd_port->local_src_cap_default;
     struct pd_port_power_caps *src_cap1 = &pd_port->local_src_cap;
     struct pd_port_power_caps *src_cap2 = &pd_port->local_src_cap_rc_18w;
-    union power_supply_propval soc_val, temp_val;
-    static struct power_supply *bat_psy = NULL;
-
-    if (!bat_psy) {
-        bat_psy = power_supply_get_by_name("battery");
-    }
-    if (bat_psy) {
-        power_supply_get_property(bat_psy, POWER_SUPPLY_PROP_CAPACITY, &soc_val);
-        power_supply_get_property(bat_psy, POWER_SUPPLY_PROP_TEMP, &temp_val);
-    }
-
-    if (soc_val.intval >= 15) {
-        src_cap0->pdos[0] = NORMAL_SRC_CAP;
-    } else {
-        src_cap0->pdos[0] = LOW_SOC_SRC_CAP;
-    }
-
-    if (temp_val.intval < 0 && soc_val.intval < 50) {
-        src_cap0->pdos[0] = LOW_TEMP_SRC_CAP;
-    }
 
     if (pd_port->pe_data.power_cable_present) {
         cable_curr = pd_get_cable_current_limit(pd_port);

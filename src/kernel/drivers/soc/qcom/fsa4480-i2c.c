@@ -882,8 +882,8 @@ static int fsa4480_rust_detection_read_res(struct fsa4480_priv *fsa_priv)
 		fsa_priv->voltage_last[RUST_DET_SBU1_PIN] = ((reg_val_sbu1 + 1) * FSA4480_V_MULTIPLE) / FSA4480_V_MULTIPLE_2;
 		fsa_priv->voltage_last[RUST_DET_SBU2_PIN] = ((reg_val_sbu2 + 1) * FSA4480_V_MULTIPLE) / FSA4480_V_MULTIPLE_2;
 		if (((((reg_val_ccin + 1) * FSA4480_V_MULTIPLE) / FSA4480_V_MULTIPLE_2) > FSA4480_V_CCIN_TH)
-				&& ((((reg_val_sbu1 + 1) * FSA4480_V_MULTIPLE) / FSA4480_V_MULTIPLE_2) > FSA4480_V_SBU1_TH)
-				&& ((((reg_val_sbu2 + 1) * FSA4480_V_MULTIPLE) / FSA4480_V_MULTIPLE_2) > FSA4480_V_SBU2_TH)) {
+				&& (((((reg_val_sbu1 + 1) * FSA4480_V_MULTIPLE) / FSA4480_V_MULTIPLE_2) > FSA4480_V_SBU1_TH)
+				|| (((reg_val_sbu2 + 1) * FSA4480_V_MULTIPLE) / FSA4480_V_MULTIPLE_2) > FSA4480_V_SBU2_TH)) {
 			dev_dbg(dev, "%s: HL5281M Moisture occur\n", __func__);
 			val_result = 1;
 			goto done;
@@ -893,8 +893,8 @@ static int fsa4480_rust_detection_read_res(struct fsa4480_priv *fsa_priv)
 		fsa_priv->voltage_last[RUST_DET_SBU1_PIN] = reg_val_sbu1 * 9;
 		fsa_priv->voltage_last[RUST_DET_SBU2_PIN] = reg_val_sbu2 * 9;
 		if (((reg_val_ccin * 9) > FSA4480_V_CCIN_TH)
-				&& ((reg_val_sbu1 * 9) > FSA4480_V_SBU1_TH)
-				&& ((reg_val_sbu2 * 9) > FSA4480_V_SBU2_TH)) {
+				&& (((reg_val_sbu1 * 9) > FSA4480_V_SBU1_TH)
+				|| ((reg_val_sbu2 * 9) > FSA4480_V_SBU2_TH))) {
 			dev_dbg(dev, "%s: DIO4485 Moisture occur\n", __func__);
 			val_result = 1;
 			goto done;

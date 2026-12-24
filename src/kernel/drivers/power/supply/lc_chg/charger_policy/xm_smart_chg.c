@@ -5,7 +5,7 @@
 
 #ifdef TAG
 #undef TAG
-#define  TAG "[SMART]"
+#define  TAG "[LC_CHG][SMART]"
 #endif
 #define XM_SMART_CHG_DEBUG 0
 
@@ -398,6 +398,8 @@ err:
 #define OUTDOOR_CURR 1900
 void monitor_outdoor_charging(struct charger_manager *manager)
 {
+    static enum vbus_type last_vbus_type = VBUS_TYPE_NONE;
+    static int stable_counter = 0;
     enum vbus_type vbus_type = VBUS_TYPE_NONE;
     int ret = 0;
 
@@ -416,7 +418,21 @@ void monitor_outdoor_charging(struct charger_manager *manager)
         return;
     }
 
-    if (vbus_type == VBUS_TYPE_DCP && !manager->pd_active) {
+    if (vbus_type == last_vbus_type) {
+        stable_counter++;
+    } else {
+        stable_counter = 0;
+        last_vbus_type = vbus_type;
+    }
+
+    if (vbus_type != VBUS_TYPE_DCP && manager->outdoor_flag) {
+        manager->outdoor_flag = 0;
+        vote(manager->main_fcc_votable, CHARGER_TYPE_VOTER, false, 0);
+        vote(manager->main_icl_votable, CHARGER_TYPE_VOTER, false, 0);
+        return;
+    }
+
+    if (vbus_type == VBUS_TYPE_DCP && !manager->pd_active && stable_counter >= 2) {
         lc_info("smart_chg en:%d, outdoor_flag:%d\n", manager->smart_charge[SMART_CHG_OUTDOOR_CHARGE].en_ret, manager->outdoor_flag);
         if (manager->smart_charge[SMART_CHG_OUTDOOR_CHARGE].en_ret ) {
             lc_err("not outdoor charging not wifi...%dmA\n", OUTDOOR_CURR);

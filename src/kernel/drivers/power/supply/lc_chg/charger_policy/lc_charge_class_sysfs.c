@@ -32,7 +32,7 @@
 #include "../lc_printk.h"
 #ifdef TAG
 #undef TAG
-#define  TAG "[CM]"
+#define  TAG "[LC_CHG][CM]"
 #endif
 #include "../fuelgauge/bq28z610.h"
 
@@ -914,11 +914,14 @@ static ssize_t audio_cctog_store(struct class *c,
 #ifndef CONFIG_FACTORY_BUILD
 	manager->audio_cctog = !!val;
 	lc_err("wxf audio_cctog %d \n", manager->audio_cctog);
-	if (manager->swcid_bright == 0 && manager->cid_status ==0) {
-		if (manager->audio_cctog == 0)
-			tcpci_set_cc(manager->tcpc, TYPEC_CC_RD);
-		else
-			tcpci_set_cc(manager->tcpc, TYPEC_CC_DRP);
+	if (!manager->ui_cc_toggle && !manager->swcid_bright && !manager->typec_attach) {
+		if (!manager->audio_cctog) {
+			lc_info("audio off, set snk\n");
+			tcpm_typec_change_role_postpone(manager->tcpc, TYPEC_ROLE_SNK, true);
+		} else {
+			lc_info("audio on, try snk\n");
+			tcpm_typec_change_role_postpone(manager->tcpc, TYPEC_ROLE_TRY_SNK, true);
+		}
 	}
 #endif
 	return count;

@@ -266,6 +266,7 @@ struct charger_manager {
 	struct task_struct *thread;
 	bool run_thread;
 	bool first_plug;
+	bool thermal_limit;
 	int authenticate;
 	bool bms_auth_done;
 	int ch;
@@ -439,6 +440,7 @@ struct charger_manager {
 	bool typec_attach;
 	bool ui_cc_toggle;
 	bool cid_status;
+	bool cid_plugin;
 	bool control_cc_toggle;
 	struct delayed_work hrtime_otg_work;
 	struct alarm rust_det_work_timer;

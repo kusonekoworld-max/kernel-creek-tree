@@ -12,8 +12,8 @@
 #include <linux/pm_qos.h>
 #include <linux/notifier.h>
 #include <linux/panic_notifier.h>
-#include "ufshcd.h"
-#include "unipro.h"
+#include "../mi_ufs/mi_ufshcd.h"
+#include "../mi_ufs/mi_unipro.h"
 
 #define MAX_UFS_QCOM_HOSTS	2
 #define MAX_U32                 (~(u32)0)
@@ -540,6 +540,7 @@ struct ufs_qcom_host {
 	struct ufs_hba *hba;
 	struct ufs_qcom_bus_vote bus_vote;
 	struct ufs_pa_layer_attr dev_req_params;
+	struct ufs_uic_stats ufs_stats;
 	struct clk *rx_l0_sync_clk;
 	struct clk *tx_l0_sync_clk;
 	struct clk *rx_l1_sync_clk;
@@ -633,8 +634,6 @@ struct ufs_qcom_host {
 	bool irq_affinity_support;
 	bool bypass_pbl_rst_wa;
 	struct notifier_block ufs_qcom_panic_nb;
-	struct ufs_uic_stats ufs_stats;
-
 };
 
 static inline u32

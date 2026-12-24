@@ -657,5 +657,7 @@ static void __exit xm_pd_adapter_exit(void)
 module_exit(xm_pd_adapter_exit);
 
 MODULE_SOFTDEP("pre: tcpc_class");
+MODULE_DESCRIPTION("Xiaomi PD Adapter Driver");
+MODULE_AUTHOR("getian@xiaomi.com");
 MODULE_LICENSE("GPL");
 

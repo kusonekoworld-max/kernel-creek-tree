@@ -68,3 +68,5 @@ obj-$(CONFIG_PROFILER)		+= profiler.o
 obj-$(CONFIG_QRC)		+= qrc/
 obj-$(CONFIG_SIMTRAY_STATUS)	+= simtray/
 obj-$(CONFIG_HDMI_INPUT_MUX)	+= hdmi_input_mux.o
+# Xiaomi storage and DDR information (in-tree in the stock kernel)
+obj-m += mi-memory/

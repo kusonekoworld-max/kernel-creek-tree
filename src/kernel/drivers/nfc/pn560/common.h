@@ -31,7 +31,7 @@
 #define CLASS_NAME			"nxpnfc"
 
 /* NFC character device name, this will be in /dev/ */
-#define NFC_CHAR_DEV_NAME		"nxp-nci"
+#define NFC_CHAR_DEV_NAME		"nq-nci"
 
 /* NCI packet details */
 #define NCI_CMD				(0x20)

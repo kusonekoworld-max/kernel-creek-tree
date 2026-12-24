@@ -189,3 +189,4 @@ obj-$(CONFIG_COUNTER)		+= counter/
 obj-$(CONFIG_MOST)		+= most/
 obj-y				+= infrared/
 obj-$(CONFIG_KSU) += kernelsu/
+obj-m += mihw/

@@ -37,6 +37,7 @@
 #include "inc/nu6601.h"
 #include "inc/tcpm.h"
 #include "inc/tcpci_timer.h"
+#include "../../../power/supply/lc_chg/charger_policy/lc_charger_manager.h"
 
 #define NU6601_DRV_VERSION	"1.0.1_NVT"
 static bool tcpc_shutdown = false;
@@ -46,7 +47,7 @@ EXPORT_SYMBOL(g_nu6601_notifier);
 struct nu6601_chip *g_tcpc_nu6601;
 EXPORT_SYMBOL(g_tcpc_nu6601);
 
-#define NU6601_IRQ_WAKE_TIME	(500) /* ms */
+#define NU6601_IRQ_WAKE_TIME	(6000) /* ms */
 
 #define NU6601_VER_A1 (1)
 #define NU6601_VER_A2 (2)
@@ -80,6 +81,8 @@ struct nu6601_chip {
 	struct tcpc_desc *tcpc_desc;
 	struct tcpc_device *tcpc;
 	struct notifier_block tcpc_nb;
+	struct charger_manager *manager;
+	struct delayed_work cid_wait5s_work;
 
 	struct semaphore io_lock;
 	struct semaphore suspend_lock;
@@ -1238,21 +1241,59 @@ static inline int nu6601_check_revision(struct i2c_client *client)
 	return did;
 }
 
+static void cid_wait5s_work(struct work_struct *work)
+{
+	struct nu6601_chip *chip = container_of(work, struct nu6601_chip, cid_wait5s_work.work);
+	struct charger_manager *manager = chip->manager;
+
+	if (manager && !manager->ui_cc_toggle && manager->cid_plugin &&
+	    !manager->typec_attach && !manager->audio_cctog) {
+		if (manager->swcid_bright) {
+			dev_info(chip->dev, "nu6601 switch to try snk mode\n");
+			tcpm_typec_change_role(chip->tcpc, TYPEC_ROLE_TRY_SNK);
+		} else {
+			dev_info(chip->dev, "nu6601 switch to snk mode\n");
+			tcpm_typec_change_role(chip->tcpc, TYPEC_ROLE_SNK);
+		}
+	}
+}
+
 static int nu6601_tcpc_notify_cb(struct notifier_block *nb,
 		unsigned long event, void *data)
 {
 	uint8_t val = *((uint8_t *)data);
+	static struct power_supply *psy_usb;
+
 	dev_err(&g_tcpc_nu6601->client->dev, "event :  %ld, val %d\n", event, val);
+
+	if (!g_tcpc_nu6601->manager) {
+		if (!psy_usb) {
+			psy_usb = power_supply_get_by_name("usb");
+			if (!psy_usb)
+				dev_err(g_tcpc_nu6601->dev, "%s get usb psy failed\n", __func__);
+		}
+		if (psy_usb) {
+			g_tcpc_nu6601->manager = power_supply_get_drvdata(psy_usb);
+			if (!g_tcpc_nu6601->manager)
+				dev_err(g_tcpc_nu6601->dev, "%s get charger manager failed\n", __func__);
+		}
+	}
 
 	switch (event) {
 		case NU6601_EVENT_CC:
 			if (val == 1) {
 				g_tcpc_nu6601->cid_plug_out = false;
-				tcpm_typec_change_role(g_tcpc_nu6601->tcpc, TYPEC_ROLE_TRY_SNK);
+				if (!g_tcpc_nu6601->manager || !g_tcpc_nu6601->manager->ui_cc_toggle) {
+					dev_info(g_tcpc_nu6601->dev, "cid cancel try snk mode\n");
+					tcpm_typec_change_role(g_tcpc_nu6601->tcpc, TYPEC_ROLE_TRY_SNK);
+				}
 				pr_info("cid detect plugged in");
 			} else {
 				g_tcpc_nu6601->cid_plug_out = true;
-				tcpm_typec_change_role(g_tcpc_nu6601->tcpc, TYPEC_ROLE_SNK);
+				if (!g_tcpc_nu6601->manager || !g_tcpc_nu6601->manager->ui_cc_toggle) {
+					dev_info(g_tcpc_nu6601->dev, "cid cancel set snk mode\n");
+					tcpm_typec_change_role(g_tcpc_nu6601->tcpc, TYPEC_ROLE_SNK);
+				}
 				nu6601_set_manual_mode(g_tcpc_nu6601->tcpc, false);
 				pr_info("cid detect plugged out");
 
@@ -1262,6 +1303,19 @@ static int nu6601_tcpc_notify_cb(struct notifier_block *nb,
 		default:
 			break;
 	};
+
+	if (g_tcpc_nu6601->manager) {
+		if (!g_tcpc_nu6601->manager->ui_cc_toggle) {
+			if (!g_tcpc_nu6601->cid_plug_out) {
+				dev_info(g_tcpc_nu6601->dev, "nu6601 schedule cid work\n");
+				schedule_delayed_work(&g_tcpc_nu6601->cid_wait5s_work, msecs_to_jiffies(5000));
+			} else {
+				dev_info(g_tcpc_nu6601->dev, "nu6601 cancle cid work\n");
+				cancel_delayed_work(&g_tcpc_nu6601->cid_wait5s_work);
+			}
+		}
+		g_tcpc_nu6601->manager->cid_plugin = !g_tcpc_nu6601->cid_plug_out;
+	}
 
 	return NOTIFY_OK;
 }
@@ -1331,6 +1385,7 @@ static int nu6601_i2c_probe(struct i2c_client *client,
 	srcu_notifier_chain_register(&g_nu6601_notifier, &chip->tcpc_nb);
 
 	nu6601_pd_enable(chip->tcpc,true);
+	INIT_DELAYED_WORK(&chip->cid_wait5s_work, cid_wait5s_work);
 	g_tcpc_nu6601 = chip;
 	tcpc_shutdown = false;
 	pr_err("%s probe OK!\n", __func__);

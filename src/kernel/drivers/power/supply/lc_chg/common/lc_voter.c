@@ -16,7 +16,7 @@
 #include "../lc_printk.h"
 #ifdef TAG
 #undef TAG
-#define  TAG "[vote]"
+#define  TAG "[LC_CHG][vote]"
 #endif
 
 #define NUM_MAX_CLIENTS		32

@@ -17,7 +17,7 @@
 #endif
 #ifdef TAG
 #undef TAG
-#define  TAG "[CM]"
+#define  TAG "[LC_CHG][CM]"
 #endif
 
 static int shutdown_delay_voltage = SHUTDOWN_DELAY_VOL_HIGH;
@@ -408,7 +408,7 @@ static int main_chg_fv_vote_callback(struct votable *votable, void *data, int va
 	lc_info("manager->ffc=%d\n", manager->ffc);
 	manager->ffc = fuel_gauge_get_fastcharge_mode(manager->fuel_gauge);
 	if (manager->ffc) {
-		ret = charger_set_term_volt(manager->charger, (value + 100));// FFC use sw terminal to config PMIC fv + 100mv
+		ret = charger_set_term_volt(manager->charger, (value + 120));// FFC use sw terminal to config PMIC fv + 120mv
 		if (ret < 0) {
 			lc_err("charger set term volt + 100 fail.\n");
 		}
@@ -706,6 +706,11 @@ static void charger_manager_reverse_charge_monitor_workfunc(struct work_struct *
 	charger_manager_check_reverse_charge(manager, &status);
 	if (status != manager->source_boost_status) {
 		manager->source_boost_status = status;
+		if (status == 9000) {
+			charger_set_otg_curr(manager->charger, 1000);
+			mdelay(5);
+			lc_err("set otg curr 1000ma\n");
+		}
 		tcpm_typec_re_release_gear(manager->tcpc, manager->source_boost_status);
 	}
 
@@ -1121,8 +1126,13 @@ static void handle_recharge_eea(struct charger_manager *manager)
 		__func__, manager->charge_full, manager->full_cnt, manager->recharge_cnt);
 }
 
-#define CHARGE_FULL_CURR_BUFFER  	50
-#define CHARGE_FULL_VOLT_BUFFER  	30
+#define CHARGE_FULL_CURR_BUFFER  	100
+#define CHARGE_FULL_VOLT_BUFFER  	10
+#define REPLENISH_FULL_COUNT     	2
+/*
+ * Replenish counts as done after more than REPLENISH_FULL_COUNT hits in a row,
+ * or at once when the battery is within 3 mV of the voltage limit.
+ */
 static bool is_replenish_done(struct charger_manager *manager)
 {
 	int eff_fv, iterm;
@@ -1141,24 +1151,30 @@ static bool is_replenish_done(struct charger_manager *manager)
 	} else {
 		full_cnt = 0;
 	}
+	if (manager->vbat >= eff_fv - 3) {
+		lc_info("%s: fg vbat:%d over eff_fv:%d\n", __func__, manager->vbat, eff_fv);
+		full_cnt = REPLENISH_FULL_COUNT + 1;
+	}
 	lc_info("%s: eff_fv:%d ~ %d, iterm:%d ~ %d, batt_volt:%d, batt_curr:%d, full_cnt:%d \n", __func__,
 		eff_fv, CHARGE_FULL_VOLT_BUFFER, iterm, CHARGE_FULL_CURR_BUFFER, manager->vbat, manager->ibat/1000, full_cnt);
-	if (full_cnt > CHARGE_FULL_COUNT) {
+	if (full_cnt > REPLENISH_FULL_COUNT) {
 		return true;
 	}
 
 	return false;
 }
 
-#define POWER_REPLENISH_FCC     500
+#define POWER_REPLENISH_FCC     550
+#define POWER_REPLENISH_FCC_LWN 600
 #define POWER_REPLENISH_ICL     1000
 static int set_fv_fcc_cofig_for_replenish(struct charger_manager *manager)
 {
 	int rp_fv;
 	int rc = 0;
 	int ret;
+	int cis_alert = 0;
+	int battery_id;
 	union power_supply_propval pval = {0,};
-
 
 	ret = power_supply_get_property(manager->batt_psy, POWER_SUPPLY_PROP_CYCLE_COUNT, &pval);
 	if (ret < 0) {
@@ -1169,6 +1185,15 @@ static int set_fv_fcc_cofig_for_replenish(struct charger_manager *manager)
 	if(manager->is_eu_mode && manager->cycle_count <= 300){
 		pr_info("%s: cycle_count is less than 300, not support replenish for EEA \n", __func__);
 		return -1;
+	}
+
+	if (!IS_ERR_OR_NULL(manager->fg_psy)) {
+		rc = power_supply_get_property(manager->fg_psy, POWER_SUPPLY_PROP_TEMP_AMBIENT_ALERT_MIN, &pval);
+		if (rc < 0) {
+			lc_err("Failed to get cis alert, rc=%d\n", rc);
+			pval.intval = 0;
+		}
+		cis_alert = pval.intval;
 	}
 
 	charge_enable_eea(manager, true);
@@ -1215,12 +1240,17 @@ static int set_fv_fcc_cofig_for_replenish(struct charger_manager *manager)
 		break;
 	}
 
-	lc_info("%s: temp:%d, cycle_count:%d, rp_fv:%d\n", __func__, manager->tbat, manager->cycle_count, rp_fv);
+	if (cis_alert == 3)
+		rp_fv -= 20;
+
+	lc_info("%s: temp:%d, cycle_count:%d, cis_alert:%d, rp_fv:%d\n", __func__,
+		manager->tbat, manager->cycle_count, cis_alert, rp_fv);
 
 	input_current_limit_eea(manager, false);
 	vote(manager->fv_votable, POWER_REPLENISH_VOTER, true, rp_fv);
 	vote(manager->main_icl_votable, POWER_REPLENISH_VOTER, true, POWER_REPLENISH_ICL);
-	vote(manager->total_fcc_votable, POWER_REPLENISH_VOTER, true, POWER_REPLENISH_FCC);
+	battery_id = fuel_gauge_get_battery_id(manager->fuel_gauge);
+	vote(manager->total_fcc_votable, POWER_REPLENISH_VOTER, true, battery_id == 3 ? POWER_REPLENISH_FCC_LWN : POWER_REPLENISH_FCC);
 
 	return rc;
 }
@@ -1318,7 +1348,7 @@ static void handle_recharge_eea_by_iterm(struct charger_manager *manager)
 	} else {
 		manager->recharge_cnt = 0;
 
-		if (manager->vbat > (eff_fv - 15)) {
+		if (manager->vbat > (eff_fv - 10)) {
 			total_fcc = get_effective_result(manager->total_fcc_votable);
 			if ((total_fcc > (manager->ibat / 1000)) && ((manager->ibat / 1000) > manager->v_iterm))
 				total_fcc = manager->ibat / 1000;
@@ -1332,7 +1362,7 @@ static void handle_recharge_eea_by_iterm(struct charger_manager *manager)
 			manager->full_cnt = CHARGE_FULL_COUNT;
 		}
 
-		if (manager->soc >= 99 && (manager->vbat > (eff_fv - 20)) && ((manager->ibat / 1000) < jeita_chip->iterm_curr)) {
+		if (manager->soc >= 99 && (manager->vbat > (eff_fv - 12)) && ((manager->ibat / 1000) < jeita_chip->iterm_curr)) {
 			manager->full_cnt++;
 		} else if (manager->full_cnt == CHARGE_FULL_COUNT) {
 
@@ -1387,7 +1417,7 @@ static void charger_done_by_iterm(struct charger_manager *manager)
 	} else {
 		manager->recharge_cnt = 0;
 
-		if (manager->vbat > (eff_fv - 15)) {
+		if (manager->vbat > (eff_fv - 10)) {
 			total_fcc = get_effective_result(manager->total_fcc_votable);
 			if ((total_fcc > (manager->ibat / 1000)) && ((manager->ibat / 1000) > manager->v_iterm))
 				total_fcc = manager->ibat / 1000;
@@ -1401,7 +1431,7 @@ static void charger_done_by_iterm(struct charger_manager *manager)
 			manager->full_cnt = CHARGE_FULL_COUNT;
 		}
 
-		if (manager->soc == 100 && (manager->vbat > (eff_fv - 20)) && ((manager->ibat / 1000) < jeita_chip->iterm_curr)) {
+		if (manager->soc == 100 && (manager->vbat > (eff_fv - 12)) && ((manager->ibat / 1000) < jeita_chip->iterm_curr)) {
 			manager->full_cnt++;
 		} else if (manager->full_cnt == CHARGE_FULL_COUNT) {
 
@@ -1482,7 +1512,7 @@ static int handle_battery_cis(struct charger_manager *manager)
 	union power_supply_propval val = {0,};
 	int rc = 0;
 	int cis_alert_status = 0;
-	int jeia_fcc;
+	int jeia_fcc, jeia_fv;
 	struct lc_jeita_info *jeita_chip = manager->jeita_chip;
 
 	if (IS_ERR_OR_NULL(manager->fg_psy)) {
@@ -1510,16 +1540,26 @@ static int handle_battery_cis(struct charger_manager *manager)
 			return 0;
 	}
 
+	jeia_fv = jeita_chip->fv;
 	jeia_fcc = get_client_vote(manager->total_fcc_votable, JEITA_VOTER);
 	if (jeia_fcc < 0) {
-		lc_info("jeia_fcc:%d \n", jeia_fcc);
-		return -EINVAL;
+		lc_info("get jeia_fcc fail:%d, pd_active:%d\n", jeia_fcc, manager->pd_active);
+		if (manager->pd_active == CHARGE_PD_PPS_ACTIVE) {
+			jeia_fcc = 6000;
+			jeia_fv = 4560;
+			lc_info("use jeia_fcc:%d, jeia_fv:%d\n", jeia_fcc, jeia_fv);
+		} else
+			return -EINVAL;
 	}
 
-	if (cis_alert_status) {
+	/*
+	 * Only alert level 3 limits charging: 4/5 of the JEITA current
+	 * and 20 mV less. Lower levels clear an earlier limit.
+	 */
+	if (cis_alert_status >= 3) {
 		vote(manager->total_fcc_votable, CIS_ALERT, true, (4 * jeia_fcc / 5));
-		vote(manager->fv_votable, CIS_ALERT, true, (jeita_chip->fv - 20));
-		lc_info("cis vote fv:%d, fcc:%d\n", jeita_chip->fv - 20, 4 * jeia_fcc / 5);
+		vote(manager->fv_votable, CIS_ALERT, true, (jeia_fv - 20));
+		lc_info("cis vote fv:%d, fcc:%d\n", jeia_fv - 20, 4 * jeia_fcc / 5);
 	} else if (is_client_vote_enabled(manager->total_fcc_votable, CIS_ALERT)) {
 		vote(manager->total_fcc_votable, CIS_ALERT, false, 0);
 		vote(manager->fv_votable, CIS_ALERT, false, 0);
@@ -1805,8 +1845,8 @@ static int charger_manager_check_iindpm(struct charger_manager *manager, uint32_
 	}
 
 	if (is_mtbf_mode && (vbus_type == VBUS_TYPE_SDP || vbus_type == VBUS_TYPE_CDP)) {
-		ichg_ma = manager->cdp_current;
-		icl_ma = manager->cdp_current;
+		ichg_ma = 1500;
+		icl_ma = 1500;
 		lc_info("is_mtbf_mode=%d icl=%d ichg=%d\n", is_mtbf_mode, icl_ma, ichg_ma);
 	}
 	if (IS_ERR_OR_NULL(manager->main_icl_votable)) {
@@ -2042,6 +2082,7 @@ static void charger_manager_charger_type_detect(struct charger_manager *manager)
 			manager->recharge_cnt = 0;
 			manager->charge_full = false;
 			manager->first_plug = false;
+			manager->thermal_limit = false;
 			manager->fg_full_cnt = 0;
 			manager->fake_batt_status_hot = -EINVAL;
 			manager->fake_batt_status = -EINVAL;
@@ -2391,6 +2432,11 @@ static int charger_manager_parse_dts(struct charger_manager *manager)
 }
 
 #if IS_ENABLED(CONFIG_XIAOMI_SMART_CHG)
+#if IS_ENABLED(CONFIG_MI_THERMAL_INTERFACE)
+extern int mi_thermal_reg_notifier(struct notifier_block *nb);
+extern int mi_thermal_unreg_notifier(struct notifier_block *nb);
+#endif
+
 static int charger_thermal_notifier_event(struct notifier_block *notifier,
 			unsigned long chg_event, void *val)
 {
@@ -2502,8 +2548,6 @@ static void screen_state_for_xm_smart_chg_callback(enum panel_event_notifier_tag
 			info->sm.screen_state = 0;//bright
 #ifndef CONFIG_FACTORY_BUILD
 			info->swcid_bright = 1;
-			if (info->audio_cctog == 0 && info->cid_status ==0)
-				tcpci_set_cc(info->tcpc, TYPEC_CC_DRP);
 #endif
 			break;
 		case DRM_PANEL_EVENT_BLANK:
@@ -2511,8 +2555,6 @@ static void screen_state_for_xm_smart_chg_callback(enum panel_event_notifier_tag
 			info->sm.screen_state = 1;//black
 #ifndef CONFIG_FACTORY_BUILD
 			info->swcid_bright = 0;
-			if (info->audio_cctog == 0 && info->cid_status ==0)
-				tcpci_set_cc(info->tcpc, TYPEC_CC_RD);
 #endif
 			break;
 		case DRM_PANEL_EVENT_FPS_CHANGE:
@@ -2521,6 +2563,18 @@ static void screen_state_for_xm_smart_chg_callback(enum panel_event_notifier_tag
 			return;
 		}
 		lc_err("screen_state = %d\n", info->sm.screen_state);
+#ifndef CONFIG_FACTORY_BUILD
+		if (!info->ui_cc_toggle && (info->cid_plugin || !info->swcid_bright) &&
+		    !info->typec_attach && !info->audio_cctog) {
+			if (info->swcid_bright) {
+				lc_info("screen on, try snk mode\n");
+				tcpm_typec_change_role_postpone(info->tcpc, TYPEC_ROLE_TRY_SNK, true);
+			} else {
+				lc_info("screen off, set snk mode\n");
+				tcpm_typec_change_role_postpone(info->tcpc, TYPEC_ROLE_SNK, true);
+			}
+		}
+#endif
 	}
 }
 
@@ -2799,6 +2853,9 @@ static int charger_manager_probe(struct platform_device *pdev)
 #if IS_ENABLED(CONFIG_XIAOMI_SMART_CHG)
 	manager->thermal_board_temp = 250;
 	manager->charger_thermal_nb.notifier_call = charger_thermal_notifier_event;
+#if IS_ENABLED(CONFIG_MI_THERMAL_INTERFACE)
+	mi_thermal_reg_notifier(&manager->charger_thermal_nb);
+#endif
 #if IS_ENABLED(CONFIG_DISP_MTK)
 	manager->sm.charger_panel_notifier.notifier_call = screen_state_for_charger_callback;
 	ret = mtk_disp_notifier_register("screen state", &manager->sm.charger_panel_notifier);
@@ -2829,6 +2886,7 @@ static int charger_manager_probe(struct platform_device *pdev)
 #endif
 #endif
 	manager->last_otg_status = false;
+	manager->thermal_limit = false;
 	manager->run_thread = true;
 	manager->thread = kthread_run(charger_manager_thread_fn, manager,
 								"charger_manager_thread");
@@ -2857,6 +2915,9 @@ static int charger_manager_remove(struct platform_device *pdev)
 #endif
 	charger_unregister_notifier(&manager->charger_nb);
 #if IS_ENABLED(CONFIG_XIAOMI_SMART_CHG)
+#if IS_ENABLED(CONFIG_MI_THERMAL_INTERFACE)
+	mi_thermal_unreg_notifier(&manager->charger_thermal_nb);
+#endif
 #if IS_ENABLED(CONFIG_DISP_MTK)
 	ret = mtk_disp_notifier_unregister(&manager->sm.charger_panel_notifier);
 	if (ret < 0)

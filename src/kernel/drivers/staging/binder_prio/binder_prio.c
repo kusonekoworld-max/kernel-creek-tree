@@ -133,12 +133,52 @@ static void extend_surfacefinger_binder_trans_handler(
         }
 }
 
+/* caller process, caller thread, target process */
+static const char * const lunch_name_tid[][3] = {
+	{"ndroid.systemui", "wmshell.main", "com.miui.home"},
+	{"ndroid.systemui", "wmshell.main", ".globallauncher"},
+	{"ndroid.systemui", "ll.splashscreen", "system_server"},
+	{"system_server", "android.anim", "ndroid.systemui"},
+	{"system_server", "binder:", "ndroid.systemui"},
+	{"system_server", "binder:", "com.miui.home"},
+	{"system_server", "binder:", ".globallauncher"},
+	{"com.miui.home", "com.miui.home", "surfaceflinger"},
+	{".globallauncher", ".globallauncher", "surfaceflinger"},
+};
+
+static void extend_android_vh_binder_proc_transaction_finish(void *data, struct binder_proc *proc,
+		struct binder_transaction *t, struct task_struct *binder_th_task, bool pending_async, bool sync)
+{
+	struct task_struct *call = current;
+	unsigned int policy = call->policy;
+	struct sched_param param = {};
+	int i;
+
+	if (likely(sync || !rt_policy(call->policy)))
+		return;
+	if (unlikely(binder_th_task == NULL || call->group_leader == NULL))
+		return;
+	if (unlikely(proc == NULL || proc->tsk == NULL))
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(lunch_name_tid); i++) {
+		if (unlikely(strcmp(lunch_name_tid[i][0], call->group_leader->comm) == 0
+			&& (strcmp(lunch_name_tid[i][1], call->comm) == 0 || strstr(call->comm, lunch_name_tid[i][1]) != NULL)
+			&& strcmp(lunch_name_tid[i][2], proc->tsk->comm) == 0)) {
+			param.sched_priority = to_userspace_prio((int) policy, call->prio);
+			if (policy != binder_th_task->policy || param.sched_priority != binder_th_task->prio)
+				sched_setscheduler_nocheck(binder_th_task, SCHED_FIFO | SCHED_RESET_ON_FORK, &param);
+		}
+	}
+}
+
 int __init binder_prio_init(void)
 {
     pr_info("binder_prio: module init!");
     register_trace_android_vh_binder_set_priority(
                 extend_surfacefinger_binder_set_priority_handler, NULL);
     register_trace_android_vh_binder_trans(extend_surfacefinger_binder_trans_handler, NULL);
+    register_trace_android_vh_binder_proc_transaction_finish(extend_android_vh_binder_proc_transaction_finish, NULL);
 
     return 0;
 }
@@ -148,6 +188,7 @@ void __exit binder_prio_exit(void)
     unregister_trace_android_vh_binder_set_priority(
                 extend_surfacefinger_binder_set_priority_handler, NULL);
     unregister_trace_android_vh_binder_trans(extend_surfacefinger_binder_trans_handler, NULL);
+    unregister_trace_android_vh_binder_proc_transaction_finish(extend_android_vh_binder_proc_transaction_finish, NULL);
 
     pr_info("binder_prio: module exit!");
 }

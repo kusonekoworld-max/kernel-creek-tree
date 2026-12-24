@@ -1608,3 +1608,4 @@ static struct i2c_driver bq25960_charger_driver = {
 module_i2c_driver(bq25960_charger_driver);
 MODULE_DESCRIPTION("TI BQ25960 Driver");
 MODULE_LICENSE("GPL v2");
+MODULE_AUTHOR("changhongjie@longcheer.com");

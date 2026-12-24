@@ -25,7 +25,7 @@
 #include "../lc_printk.h"
 #ifdef TAG
 #undef TAG
-#define  TAG "[PDM]"
+#define  TAG "[LC_CHG][PDM]"
 #endif
 
 static const char *sm_str[] = {
@@ -34,6 +34,7 @@ static const char *sm_str[] = {
 	"PM_STATE_MEASURE_RCABLE",
 	"PM_STATE_ENABLE_CHARGERPUMP",
 	"PM_STATE_CHARGERPUMP_CC_CV",
+	"PM_STATE_CHARGERPUMP_RESTART",
 	"PM_STATE_CHARGERPUMP_EXIT",
 };
 
@@ -478,6 +479,7 @@ static int chargerpump_policy_state_init(struct chargerpump_policy *policy)
 	} else if (info->total_fcc < cfg->exit_cc || info->main_chg_disable || info->total_fcc == -EINVAL) {
 		lc_err("total fcc too low or input_suspend or night_charging is true\n");
 		policy->next_time = 1000;
+		policy->sm = PM_STATE_CHARGERPUMP_RESTART;
 	} else {
 		policy->sm = PM_STATE_MEASURE_RCABLE;
 		policy->next_time = 50;
@@ -731,7 +733,7 @@ static int __chargerpump_cc_cv_algo(struct chargerpump_policy *policy)
 	// normal fast chg/ffc fast chg, end chargerpump judge ffc:4560-50=4510
 	if ((info->vbat > (final_cv - cfg->cv_offset)) && ((info->ibat < cfg->exit_cc) || (bq->rsoc >= 99))) {
 		if (iterm_cnt++ > CHARGERPUMP_POLICY_END_CHG_CNT) {
-			vote(policy->total_fcc_votable, MAIN_FCC_TAPER_VOTER, true, 2900);
+			vote(policy->total_fcc_votable, MAIN_FCC_TAPER_VOTER, true, max_t(int, info->v_iterm + 100, info->ibat));
 			return PM_ALGO_RET_CHARGERPUMP_DONE;
 		}
 	} else {
@@ -1033,6 +1035,10 @@ static int chargerpump_policy_thread_fn(void *data)
 			case PM_STATE_CHARGERPUMP_CC_CV:
 				chargerpump_policy_state_chargerpump_cc_cv(policy);
 				break;
+			case PM_STATE_CHARGERPUMP_RESTART:
+				dv_policy_state_chargerpump_exit(policy);
+				policy->state = POLICY_NO_START;
+				break;
 			case PM_STATE_CHARGERPUMP_EXIT:
 				dv_policy_state_chargerpump_exit(policy);
 				break;
@@ -1138,7 +1144,34 @@ out:
 
 int chargerpump_policy_start(struct chargerpump_policy *policy)
 {
+	struct chargerpump_policy_config *cfg = &policy->cfg;
+	struct chg_info *info = &policy->info;
+	int ret;
+
 	lc_info("\n");
+	ret = get_effective_result(policy->total_fcc_votable);
+	if (ret < 0) {
+		lc_err("failed to get total_fcc\n");
+		ret = 0;
+	}
+	info->total_fcc = ret;
+
+	ret = get_effective_result(policy->iterm_votable);
+	if (ret < 0) {
+		lc_err("failed to get v_iterm vote\n");
+	}
+	info->v_iterm = ret;
+
+	if (info->v_iterm > CHARGERPUMP_POLICY_MAIN_CHG_ITERM_MAX)
+		cfg->exit_cc = info->v_iterm + CHARGERPUMP_POLICY_EXIT_CC_OFFSET;
+	else
+		cfg->exit_cc = CHARGERPUMP_POLICY_THERMAL_EXIT_CC;
+
+	if (info->total_fcc && info->total_fcc < cfg->exit_cc) {
+		lc_err("total_fcc(%d) is lower than exit_cc(%d), use main charging\n", info->total_fcc, cfg->exit_cc);
+		return 0;
+	}
+
 #if IS_ENABLED(CONFIG_XM_FG_I2C_ERR)
 	if (policy->fuel_gauge == NULL)
 		policy->fuel_gauge = fuel_gauge_find_dev_by_name("fuel_gauge");

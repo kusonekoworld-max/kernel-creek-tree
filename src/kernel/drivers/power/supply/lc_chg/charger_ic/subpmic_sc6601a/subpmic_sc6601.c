@@ -1262,7 +1262,7 @@ static int subpmic_chg_set_otg_curr(struct subpmic_chg_device *sc, int ma)
         ma = boost_curr[ARRAY_SIZE(boost_curr) - 1];
 
     for (i = 0; i <= ARRAY_SIZE(boost_curr); i++) {
-        if (ma <= boost_curr[i])
+        if (ma < boost_curr[i])
             break;
     }
 

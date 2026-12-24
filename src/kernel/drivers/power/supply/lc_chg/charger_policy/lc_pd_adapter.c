@@ -41,7 +41,7 @@
 #include "../lc_printk.h"
 #ifdef TAG
 #undef TAG
-#define  TAG "[adapter]"
+#define  TAG "[LC_CHG][adapter]"
 #endif
 
 /* PD */

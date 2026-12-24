@@ -271,9 +271,7 @@ static void usb_dwork_handler(struct work_struct *work)
             val != POWER_SUPPLY_TYPE_USB_PD)
             break;
     case DR_HOST_TO_DEVICE:
-        if (NU6601_DID_A == chip_id) {
-            msleep(1000);
-        }
+        msleep(1000);
         dev_err(rpmd->dev, "%s usb peripheral\n", __func__);
         stop_usb_host(rpmd);
         if ((time_now.tv_sec < BOOT_TIME_15S) && (vbus_type == VBUS_TYPE_SDP))
@@ -593,16 +591,6 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 			}
 		} else if (new_state == TYPEC_ATTACHED_NORP_SRC) {
 			/* Both CCs are open */
-		}
-
-		if (NU6601_DID_A == chip_id) {
-			if (rpmd->tcpc->typec_mode == NON_COMPLIANT) {
-				dev_err(rpmd->dev, "%s non compliant attached", __func__);
-				ret = charger_set_otg(rpmd->sw_charge, CONFIG_USB_OTG_DISENABLE);
-				if (ret < 0)
-					dev_err(rpmd->dev, "%s set otg fail", __func__);
-				tcpci_set_cc(rpmd->tcpc, TYPEC_CC_OPEN);
-			}
 		}
 		break;
 	case TCP_NOTIFY_PR_SWAP:

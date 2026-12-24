@@ -589,4 +589,5 @@ static struct i2c_driver xm_subpmic_driver = {
 module_i2c_driver(xm_subpmic_driver);
 
 MODULE_AUTHOR("Boqiang Liu <air-liu@southchip.com>");
+MODULE_DESCRIPTION("Xiaomi Sub Pmic I2C Drvier");
 MODULE_LICENSE("GPL v2");

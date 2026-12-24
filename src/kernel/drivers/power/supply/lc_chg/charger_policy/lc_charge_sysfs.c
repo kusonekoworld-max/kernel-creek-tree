@@ -11,7 +11,7 @@
 #include "../lc_printk.h"
 #ifdef TAG
 #undef TAG
-#define  TAG "[CM]"
+#define  TAG "[LC_CHG][CM]"
 #endif
 #include "../fuelgauge/bq28z610.h"
 #include "../fuelgauge/charger_partition.h"
@@ -1732,7 +1732,7 @@ static ssize_t manufacturing_date_show(struct device *dev, struct device_attribu
 	ubuf[3] = bq->bat_sn[6];
 	// month
 	ubuf[4] = bq->bat_sn[7] <= '9' ? '0' : '1';
-	ubuf[5] = bq->bat_sn[7] <= '9' ? bq->bat_sn[7] : bq->bat_sn[7] - 'A';
+	ubuf[5] = bq->bat_sn[7] <= '9' ? bq->bat_sn[7] : bq->bat_sn[7] - 'A' + '0';
 	// day
 	ubuf[6] = bq->bat_sn[8];
 	ubuf[7] = bq->bat_sn[9];
