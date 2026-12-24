@@ -1,4 +1,5 @@
-> **Outdated (state of 2026-12-22).** All 363 modules now build from source and are compared with stock by `scripts/gate.py`; see `README.md`.
+> **Historical record (2026-12-22).** Superseded by `README.md`: all 363 modules
+> now build from source and the full set boots.
 
 # OSS reconstruction — module inventory (2026-12-22)
 

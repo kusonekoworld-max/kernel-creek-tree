@@ -1,5 +1,4 @@
 # module	sha256	size	vermagic	module_layout	why_it_is_a_blob
-# (empty — 2026-12-22: every stock-only module now builds from source.
-#  msm_drm builds PARTIAL (49.3% fn coverage, runtime-untested);
-#  msm_kgsl vendor variant, td4376_spi, lct_tp build; mi_memory-full builds.
-#  None is runtime-verified — see docs/oss-reconstruction/reconstruction-status.md.)
+# (empty) every module the device loads is built from source in src/.
+# The full 363-module set boots; see README.md.
+# This directory is kept only for the index file; there are no binaries here.

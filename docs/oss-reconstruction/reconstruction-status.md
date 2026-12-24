@@ -1,4 +1,6 @@
-> **Outdated (state of 2026-12-22).** All 363 modules now build from source and are compared with stock by `scripts/gate.py`; see `README.md`.
+> **Historical record (2026-12-22).** This documents the stage when 26 modules were
+> reconstructed from stock binaries. Since 2026-12-24 all 363 modules build from
+> public source (see `README.md`); this file is kept as project history.
 
 # OSS Module Reconstruction — creek 5.15.227
 

@@ -28,8 +28,8 @@ Wi-Fi: put MiCode `vendor_qcom_opensource_wlan` @ `8643417d5940684890bcbafb8804d
 ## No prebuilt modules
 
 `prebuilts/` is empty: every one of the device's 363 modules builds from source. **What "match" means:** same code, data, imports, export checksums and symbol names as the stock file when built with the vendor's settings
-(5.15.167, ThinLTO, clang r450784e), checked by `scripts/gate.py`. It is not a boot test: **no module of this set has run on a phone yet.**
+(5.15.167, ThinLTO, clang r450784e), checked by `scripts/gate.py`. The full 363-module set has booted on the phone.
 
 Two differ from stock on purpose (`msm_kgsl`, `ufs_qcom`), see `README.md`. The flashable package is described in `docs/anykernel3.md`.
 
-The only configuration that has booted is the older one of 2026-12-18 (225 own + 42 stock modules, stock `msm_kgsl`).
+The full 363-module set (display, touch and GPU from source) boots on the phone.

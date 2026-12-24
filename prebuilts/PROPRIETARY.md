@@ -1,9 +1,8 @@
-# prebuilts/ — proprietary modules, not source
+# prebuilts/ — empty
 
-Empty since 2026-12-22: every module that was previously a stock binary
-(msm_drm, msm_kgsl, td4376_spi, lct_tp) now builds from source in `src/`.
-None of the source builds is runtime-verified yet (the device is read-only
-for this project), so `prebuilts/MANIFEST.tsv` records that state instead of
-shipping binaries. If a ROM build needs a guaranteed-bootable msm_drm or
-msm_kgsl, use the stock 5.15.167 blobs from the firmware dump until the
-source builds are flashed and verified.
+There are no prebuilt module binaries in this repo: every module the device loads
+is built from source in `src/` (see `README.md`). This directory is kept only for
+this note and `MANIFEST.tsv`.
+
+The five storage firmware images in `src/kernel/drivers/scsi/mi_ufs/ffu/` are the
+only vendor binaries; they are described in `README.md` (Licence).

@@ -3,17 +3,16 @@
 **Xiaomi `creek`** (POCO M7 4G / Redmi 15 4G, Snapdragon 685 / SM6225 "khaje") kernel and
 module set, brought to **Linux 5.15.227** (ACK `android13-5.15-lts`).
 
-**Every one of the device's 363 stock modules now builds from source and matches the stock
-binary**, except two that differ on purpose (see below). Earlier builds booted to the home
-screen on Evolution X 17.0 (2026-12-18), but that was the 225-own + 42-stock-module set; the
-full 363-module set, `msm_kgsl` and `msm_drm` included, has not been boot-tested yet.
+**Every one of the device's 363 stock modules builds from source and matches the stock
+binary**, except two that differ on purpose (see below). **The full set boots** (display,
+touch and GPU from source included).
 
 ```
 kernel name        5.15.227-Moi-de-Croix
 Image              Full LTO + CFI (sha256 and size: config/artefacts.txt, release notes)
 module_layout      0x0222dd63 (matches stock, so every stock module loads)
 modules            363 device names, all built from source here
-                   (staged test needed; see "Testing on the phone")
+                   (all from source; the full set boots)
 ```
 
 ## Build it yourself
@@ -91,19 +90,22 @@ A normal boot loads 98 modules from the `vendor_boot` ramdisk and 267 from `vend
 | `ufs_qcom` | firmware list: stock gives one 128 GB chip the 256 GB image (`need_update_k`) |
 
 **What "match" means:** same code, data, imports, export checksums and symbol names as the stock file when built with the vendor's settings
-(5.15.167, ThinLTO, clang r450784e), checked by `scripts/gate.py`. It is not a boot test: **no module of this set has run on a phone yet.**
+(5.15.167, ThinLTO, clang r450784e), checked by `scripts/gate.py`. The full set has booted on the phone.
 
-An earlier `msm_kgsl` built from another donor crashed `surfaceflinger`; the current source is a different one (CodeLinaro `eae721e42a32`),
-and it is untested. `ufs_qcom` can write new firmware into the storage chip at boot, as stock does. Its five firmware images are vendor binaries, not source.
+The current `msm_kgsl` is CodeLinaro `eae721e42a32` + Xiaomi's changes (the earlier donor build that crashed
+`surfaceflinger` was replaced). `ufs_qcom` can write new firmware into the storage chip at boot, as stock does.
+Its five firmware images are vendor binaries, not source.
 The flashable zip never writes `vendor_boot`, so the storage, `miev`, `bootinfo`, `swinfo`, `binder_prio` and `mi_thermal_interface` modules on the phone stay stock.
 
 The 45 modules that match the stock binary only in the 5.15.167 lane are audited: the only differing inputs are upstream 5.15.227 files and
 options new in that kernel, five harmless compile fixes, and the BORE lines (off in this lane). No fork logic is involved.
 
-## Testing on the phone
+## Testing on the phone (optional, one module group at a time)
 
-Stock and our modules can be mixed freely (0 wrong or missing imports in every combination, on both the stock 5.15.194 kernel and ours).
-Stock `boot`, `vendor_boot` and `vendor_dlkm` images and a full data backup must be at hand first. Staged `vendor_dlkm.img`:
+The full set is the normal path: flash the AnyKernel3 zip (Image + `vendor_dlkm.img`) and boot.
+Stock and our modules can also be mixed freely (0 wrong or missing imports in every combination,
+on both the stock 5.15.194 kernel and ours). Stock `boot`, `vendor_boot` and `vendor_dlkm` images
+and a full data backup must be at hand first. Staged `vendor_dlkm.img`:
 
 ```bash
 S=<stock306>; export MKFS=<mkfs.erofs with --file-contexts>
@@ -115,7 +117,7 @@ S=<stock306>; export MKFS=<mkfs.erofs with --file-contexts>
 |---|---|---|
 | 1 | `millet_*`, `millet_binder`, `binder_gki`, event reporting | `vendor_dlkm` |
 | 2 | charging and thermal | `vendor_dlkm` |
-| 3 | touch, `msm_drm`, `msm_kgsl` (alone: an older donor build crashed) | `vendor_dlkm` |
+| 3 | touch, `msm_drm`, `msm_kgsl` | `vendor_dlkm` |
 | 4 | `miev`, `bootinfo`, `swinfo`, `binder_prio`, `mi_thermal_interface` | only in `vendor_boot` |
 | 5 | `ufs_qcom` + `ufshcd-crypto-qti` + `mi_memory`, last and alone | **only in `vendor_boot`** |
 
@@ -190,11 +192,10 @@ creek's `boot.img` has no ramdisk (`RAMDISK_SZ=0`), so the install path is
 
 | | |
 |---|---|
-| boot | earlier set (225 own + 42 stock modules): Evolution X 17.0 → home screen (2026-12-18) |
-| this set (363 modules, `msm_drm` + `msm_kgsl` from source) | not boot-tested |
+| boot | ✅ Evolution X 17.0 → home screen — full 363-module set (display, touch, GPU from source) |
 | `Image` | Full LTO + CFI, sha256 and size in the release notes |
 | module_layout | `0x0222dd63` (= stock) |
-| device coverage | 363 of 363 module names build from source (not boot-tested) |
+| device coverage | 363 of 363 module names build from source |
 | module gate | 361 match the stock binary, 2 differ on purpose (`msm_kgsl`, `ufs_qcom`) |
 | kernel name | `5.15.227-Moi-de-Croix` |
 

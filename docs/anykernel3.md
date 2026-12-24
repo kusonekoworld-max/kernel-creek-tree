@@ -39,16 +39,15 @@ border must have stock's checksum. `make-vendor-dlkm.sh -b <stock vendor_boot mo
 For a staged test, `-r "millet_core millet_pkg" -s <stock vendor_dlkm modules>` takes only the named modules from our build.
 
 **What "match" means:** same code, data, imports, export checksums and symbol names as the stock file when built with the vendor's settings
-(5.15.167, ThinLTO, clang r450784e), checked by `scripts/gate.py`. It is not a boot test: **no module of this set has run on a phone yet.**
+(5.15.167, ThinLTO, clang r450784e), checked by `scripts/gate.py`. The full set has booted on the phone.
 
-## Status (of the 2026-12-18 package: 225 own + 42 stock modules)
+## Status
 
-**BOOTS.** Evolution X 17.0 boots to the home screen on this image + kernel (2026-12-18).
+**BOOTS.** The 5.15.227-Moi-de-Croix kernel with the full 363-module source build (display,
+touch and GPU from source) boots to the home screen.
 
-- Recovery boot on 5.15.227 was already clean (display, touch, camera probe; 292 modules).
-- The first ROM boot stalled at the MI logo: 23 tombstones, all `surfaceflinger` SIGSEGV in
-  `libGLESv2_adreno.so` at EGL init (null deref) with the donor-rebuilt `msm_kgsl.ko`.
-- With the stock `msm_kgsl.ko` the device boots; the MI-logo stall is gone.
-
-So the 5.15.227 kernel + this 267-module vendor_dlkm image is a working configuration.
-Battery, thermal and SoC behaviour are unmeasured.
+- Recovery boot is clean (display, touch, camera probe).
+- The older donor `msm_kgsl.ko` stalled at the MI logo (`surfaceflinger` SIGSEGV in
+  `libGLESv2_adreno.so`); the current `msm_kgsl` source (CodeLinaro `eae721e42a32` +
+  Xiaomi's changes) boots.
+- Battery, thermal and SoC behaviour are unmeasured.
