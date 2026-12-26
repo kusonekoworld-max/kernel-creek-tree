@@ -4033,6 +4033,7 @@ tpdm_turing_llm: tpdm@8861000 {
 #include "khaje-pinctrl.dtsi"
 #include "bengal-qupv3.dtsi"
 #include "creek-pinctrl.dtsi"
+#include "khaje-audio.dtsi"
 
 /*
  * Each QUP device that's a parent to PMIC must be listed as a critical device
