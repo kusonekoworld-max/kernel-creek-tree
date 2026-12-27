@@ -1,3 +1,10 @@
+# include paths for the standalone (non-Kleaf) build
+BTINC := $(abspath $(src)/include)
+BTWLAN := $(abspath $(src)/../wlan-platform/inc)
+ccflags-y += -I$(BTINC) -I$(BTWLAN)
+ccflags-y += -I$(srctree)/include
+ccflags-y += -I$(objtree)/include
+
 ifeq ($(CONFIG_MSM_BT_POWER),m)
 KBUILD_CPPFLAGS += -DCONFIG_MSM_BT_POWER
 endif
