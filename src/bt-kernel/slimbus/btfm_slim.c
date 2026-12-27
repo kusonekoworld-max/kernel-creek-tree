@@ -192,8 +192,7 @@ int btfm_slim_disable_ch(struct btfmslim *btfmslim, struct btfmslim_ch *ch,
 		btfmslim->sample_rate == 88200)) {
 		BTFMSLIM_INFO("disconnecting the ports, removing the channel");
 		/* disconnect the ports of the stream */
-		ret = slim_stream_unprepare_disconnect_port(ch->dai.sruntime,
-				true, false);
+		ret = slim_stream_unprepare(ch->dai.sruntime);
 		if (ret != 0)
 			BTFMSLIM_ERR("slim_stream_unprepare failed %d", ret);
 	}
@@ -203,15 +202,14 @@ int btfm_slim_disable_ch(struct btfmslim *btfmslim, struct btfmslim_ch *ch,
 		BTFMSLIM_ERR("slim_stream_disable failed returned val = %d", ret);
 		if ((btfmslim->sample_rate != 44100) && (btfmslim->sample_rate != 88200)) {
 			/* disconnect the ports of the stream */
-			ret = slim_stream_unprepare_disconnect_port(ch->dai.sruntime,
-					true, false);
+			ret = slim_stream_unprepare(ch->dai.sruntime);
 			if (ret != 0)
 				BTFMSLIM_ERR("slim_stream_unprepare failed %d", ret);
 		}
 	}
 
 	/* free the ports allocated to the stream */
-	ret = slim_stream_unprepare_disconnect_port(ch->dai.sruntime, false, true);
+	ret = slim_stream_free(ch->dai.sruntime);
 	if (ret != 0)
 		BTFMSLIM_ERR("slim_stream_unprepare failed returned val = %d", ret);
 
@@ -543,7 +541,7 @@ int btfm_slim_hw_deinit(struct btfmslim *btfmslim)
 }
 
 #if IS_ENABLED (CONFIG_BTFM_SLIM)
-void btfm_slim_get_hwep_details(struct slim_device *dev, struct btfmslim *btfm_slim)
+static void __maybe_unused btfm_slim_get_hwep_details(struct slim_device *dev, struct btfmslim *btfm_slim)
 {
 }
 #else
@@ -704,7 +702,7 @@ static int btfm_slim_probe(struct slim_device *slim)
 		goto register_err;
 	}
 
-	btfm_slim_class = class_create(THIS_MODULE, "btfmslim-dev");
+	btfm_slim_class = class_create("btfmslim-dev");
 	if (IS_ERR(btfm_slim_class)) {
 		BTFMSLIM_ERR("%s: coudn't create class\n", __func__);
 		ret = -1;
