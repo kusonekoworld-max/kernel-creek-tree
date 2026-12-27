@@ -513,7 +513,7 @@ static int __clk_rcg2_configure(struct clk_rcg2 *rcg, const struct freq_tbl *f)
 		if (ret)
 			return ret;
 #else
-		printk(KERN_INFO "[IR-PWM]: %s: f->freq:%d f->duty:%d\n", __func__, f->freq, f->duty);
+		printk(KERN_INFO "[IR-PWM]: %s: f->freq:%lu f->duty:%d\n", __func__, f->freq, f->duty);
 		if (f->duty) {
 			struct clk_duty duty;
 			duty.den = 100;
