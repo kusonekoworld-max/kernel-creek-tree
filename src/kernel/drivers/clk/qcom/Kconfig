@@ -1178,6 +1178,40 @@ config SM_GCC_4450
 	  Say Y if you want to use peripheral devices such as UART, SPI,
 	  I2C, USB, SD/UFS, PCIe, etc.
 
+config SM_GCC_KHAJE
+	tristate "KHAJE Global Clock Controller"
+	depends on ARM64 || COMPILE_TEST
+	select QCOM_GDSC
+	help
+	  Support for the global clock controller on Qualcomm Technologies, Inc
+	  on KHAJE devices.
+	  Say Y if you want to use peripheral devices such as UART, SPI,
+	  I2C, USB, UFS, SDCC, Camera, Video etc.
+
+config SM_DISPCC_KHAJE
+	tristate "KHAJE Display Clock Controller"
+	depends on ARM64 || COMPILE_TEST
+	select SM_GCC_KHAJE
+	help
+	  Support for the display clock controller on Qualcomm Technologies, Inc.
+	  KHAJE devices.
+
+config SM_GPUCC_KHAJE
+	tristate "KHAJE Graphics Clock Controller"
+	depends on ARM64 || COMPILE_TEST
+	select SM_GCC_KHAJE
+	help
+	  Support for the graphics clock controller on Qualcomm Technologies, Inc.
+	  KHAJE devices.
+
+config SM_DEBUGCC_KHAJE
+	tristate "KHAJE Debug Clock Controller"
+	depends on ARM64 || COMPILE_TEST
+	select SM_GCC_KHAJE
+	help
+	  Support for the debug clock controller on Qualcomm Technologies, Inc.
+	  KHAJE devices.
+
 config SM_GCC_6115
 	tristate "SM6115 and SM4250 Global Clock Controller"
 	depends on ARM64 || COMPILE_TEST
