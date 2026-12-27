@@ -7,6 +7,7 @@
 #ifndef __DRIVERS_INTERCONNECT_QCOM_ICC_RPM_H
 #define __DRIVERS_INTERCONNECT_QCOM_ICC_RPM_H
 
+#include <linux/interconnect-provider.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <soc/qcom/rpm-smd.h>
