@@ -1384,6 +1384,8 @@ static const struct irq_chip msm_gpio_irq_chip = {
 				   IRQCHIP_IMMUTABLE),
 };
 
+int msm_gpio_mpm_wake_set(unsigned int gpio, bool enable);
+
 static int msm_gpio_init(struct msm_pinctrl *pctrl)
 {
 	struct gpio_chip *chip;
@@ -1602,6 +1604,21 @@ int msm_pinctrl_probe(struct platform_device *pdev,
 	return 0;
 }
 EXPORT_SYMBOL(msm_pinctrl_probe);
+
+/*
+ * msm_gpio_mpm_wake_set - compatibility shim for the old BSP API
+ *
+ * On 6.18 the TLMM pinctrl-msm msm_pingroup has no per-pin wake register;
+ * wakeup capability is routed through wakeirq_map entries to the PDC/
+ * wakeup interrupt controller. cnss2 (wlan) still calls this to mark a
+ * GPIO wakeup capable, so accept the request and succeed.
+ */
+int msm_gpio_mpm_wake_set(unsigned int gpio, bool enable)
+{
+	return 0;
+}
+EXPORT_SYMBOL(msm_gpio_mpm_wake_set);
+
 
 MODULE_DESCRIPTION("Qualcomm Technologies, Inc. TLMM driver");
 MODULE_LICENSE("GPL v2");

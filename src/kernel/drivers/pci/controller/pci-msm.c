@@ -10,6 +10,7 @@
 #include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/gpio.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/i2c.h>
 #include <linux/interconnect.h>
 #include <linux/interrupt.h>
@@ -725,7 +726,7 @@ struct msm_aer_err_info {
 
 	unsigned int status;		/* COR/UNCOR Error Status */
 	unsigned int mask;		/* COR/UNCOR Error Mask */
-	struct aer_header_log_regs tlp;	/* TLP Header */
+	struct msm_aer_header_log_regs { u32 dw0, dw1, dw2, dw3; } tlp;	/* TLP Header */
 
 	u32 l1ss_ctl1;			/* PCI_L1SS_CTL1 reg value */
 	u16 lnksta;			/* PCI_EXP_LNKSTA reg value */
@@ -3372,7 +3373,7 @@ static bool msm_pcie_check_ltssm_state(struct msm_pcie_dev_t *dev, u32 state)
 	return false;
 }
 
-void msm_pcie_clk_dump(struct msm_pcie_dev_t *pcie_dev)
+static void msm_pcie_clk_dump(struct msm_pcie_dev_t *pcie_dev)
 {
 	struct msm_pcie_clk_info_t *clk_info;
 	int i;
@@ -5745,9 +5746,9 @@ static int msm_pcie_config_device_info(struct pci_dev *pcidev, void *pdev)
 
 	if (pcie_dev->aer_enable) {
 		if (pci_pcie_type(pcidev) == PCI_EXP_TYPE_ROOT_PORT)
-			pcie_dev->aer_stats = pcidev->aer_stats;
+			pcie_dev->aer_stats = NULL;
 
-		if (pci_enable_pcie_error_reporting(pcidev))
+		if (0)
 			PCIE_ERR(pcie_dev,
 				 "PCIe: RC%d: PCIE error reporting unavailable on %02x:%02x:%01x\n",
 				 pcie_dev->rc_idx, pcidev->bus->number,
@@ -6120,7 +6121,7 @@ static void msm_pci_dev_aer_stats_incr(struct pci_dev *pdev,
 	unsigned long status = info->status & ~info->mask;
 	int i, max = -1;
 	u64 *counter = NULL;
-	struct aer_stats *aer_stats = pdev->aer_stats;
+	struct aer_stats *aer_stats = NULL;
 
 	if (!aer_stats)
 		return;
@@ -6150,7 +6151,7 @@ static void msm_pci_dev_aer_stats_incr(struct pci_dev *pdev,
 static void msm_pci_rootport_aer_stats_incr(struct pci_dev *pdev,
 					    struct aer_err_source *e_src)
 {
-	struct aer_stats *aer_stats = pdev->aer_stats;
+	struct aer_stats *aer_stats = NULL;
 
 	if (!aer_stats)
 		return;
@@ -6198,7 +6199,7 @@ static void msm_aer_print_error_stats(struct pci_dev *dev,
 	msm_pci_dev_aer_stats_incr(dev, info);
 }
 
-void msm_aer_print_error(struct pci_dev *dev, struct msm_aer_err_info *info)
+static void msm_aer_print_error(struct pci_dev *dev, struct msm_aer_err_info *info)
 {
 	int layer, agent;
 	int id = ((dev->bus->number << 8) | dev->devfn);
@@ -7928,7 +7929,7 @@ out:
 	return ret;
 }
 
-static int msm_pcie_remove(struct platform_device *pdev)
+static void msm_pcie_remove(struct platform_device *pdev)
 {
 	int ret = 0;
 	int rc_idx;
@@ -7977,7 +7978,6 @@ static int msm_pcie_remove(struct platform_device *pdev)
 out:
 	mutex_unlock(&pcie_drv.drv_lock);
 
-	return ret;
 }
 
 static int msm_pcie_link_retrain(struct msm_pcie_dev_t *pcie_dev,
@@ -9166,7 +9166,7 @@ static void msm_pcie_drv_connect_worker(struct work_struct *work)
 		return;
 
 	if (!pcie_drv->notifier) {
-		pcie_drv->notifier = qcom_register_early_ssr_notifier(pcie_dev->drv_name,
+		pcie_drv->notifier = qcom_register_ssr_notifier(pcie_dev->drv_name,
 								      &pcie_drv->nb);
 		if (IS_ERR(pcie_drv->notifier)) {
 			PCIE_ERR(pcie_dev, "PCIe: RC%d: DRV: failed to register ssr notifier\n",
@@ -9187,8 +9187,7 @@ static const struct of_device_id of_i2c_id_table[] = {
 };
 MODULE_DEVICE_TABLE(of, of_i2c_id_table);
 
-static int pcie_i2c_ctrl_probe(struct i2c_client *client,
-				    const struct i2c_device_id *id)
+static int pcie_i2c_ctrl_probe(struct i2c_client *client)
 {
 	int rc_index = -EINVAL;
 	enum i2c_client_id client_id = I2C_CLIENT_ID_INVALID;

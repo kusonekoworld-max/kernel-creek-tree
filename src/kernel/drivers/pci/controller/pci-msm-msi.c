@@ -265,7 +265,7 @@ static int msm_msi_domain_prepare(struct irq_domain *domain, struct device *dev,
 	return 0;
 }
 
-static void msm_msi_domain_finish(msi_alloc_info_t *arg, int retval)
+static __maybe_unused void msm_msi_domain_finish(msi_alloc_info_t *arg, int retval)
 {
 	struct device *dev = arg->desc->dev;
 	struct irq_domain *domain = dev_get_msi_domain(dev);
@@ -300,7 +300,7 @@ static void msm_msi_domain_finish(msi_alloc_info_t *arg, int retval)
 
 static struct msi_domain_ops msm_msi_domain_ops = {
 	.msi_prepare = msm_msi_domain_prepare,
-	.msi_finish = msm_msi_domain_finish,
+
 };
 
 static struct msi_domain_info msm_msi_domain_info = {
