@@ -5,7 +5,7 @@
  * This software may be used and distributed according to the terms
  * of the GNU General Public License, incorporated herein by reference.
  *
- * Usage: nm -n vmlinux | scripts/kallsyms [--all-symbols] > symbols.S
+ * Usage: kallsyms [--all-symbols] in.map > out.S
  *
  *      Table compression uses all the unused char codes on the symbols and
  *  maps these to the most used substrings (tokens). For instance, it might
@@ -18,6 +18,8 @@
  *
  */
 
+#include <errno.h>
+#include <getopt.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,15 +27,16 @@
 #include <ctype.h>
 #include <limits.h>
 
+#include <xalloc.h>
+
 #define ARRAY_SIZE(arr) (sizeof(arr) / sizeof(arr[0]))
 
-#define KSYM_NAME_LEN		128
+#define KSYM_NAME_LEN		512
 
 struct sym_entry {
 	unsigned long long addr;
 	unsigned int len;
-	unsigned int start_pos;
-	unsigned int percpu_absolute;
+	unsigned int seq;
 	unsigned char sym[];
 };
 
@@ -51,15 +54,9 @@ static struct addr_range text_ranges[] = {
 #define text_range_text     (&text_ranges[0])
 #define text_range_inittext (&text_ranges[1])
 
-static struct addr_range percpu_range = {
-	"__per_cpu_start", "__per_cpu_end", -1ULL, 0
-};
-
 static struct sym_entry **table;
 static unsigned int table_size, table_cnt;
 static int all_symbols;
-static int absolute_percpu;
-static int base_relative;
 
 static int token_profit[0x10000];
 
@@ -67,12 +64,10 @@ static int token_profit[0x10000];
 static unsigned char best_table[256][2];
 static unsigned char best_table_len[256];
 
-static int ksu_susfs_symbol_hide;
 
 static void usage(void)
 {
-	fprintf(stderr, "Usage: kallsyms [--all-symbols] "
-			"[--base-relative] [--ksu-susfs-symbol-hide] < in.map > out.S\n");
+	fprintf(stderr, "Usage: kallsyms [--all-symbols] in.map > out.S\n");
 	exit(1);
 }
 
@@ -83,661 +78,7 @@ static char *sym_name(const struct sym_entry *s)
 
 static bool is_ignored_symbol(const char *name, char type)
 {
-
-	/* KernelSU / susfs symbols, will be removed in compile time when the feature is enabled. */
-	static const char * const ksu_susfs_prefixes[] = {
-		"__initcall__kmod_kernelsu__355_187_kernelsu_init6",
-		"__kcfi_typeid_allowed_for_su",
-		"__kcfi_typeid_always_allow",
-		"__kcfi_typeid_apply_kernelsu_rules",
-		"__kcfi_typeid_delayed_work_timer_fn",
-		"__kcfi_typeid_escape_to_root_for_adb_root",
-		"__kcfi_typeid_getenforce",
-		"__kcfi_typeid_is_ksu_domain",
-		"__kcfi_typeid_ksu_init_symbol_resolver",
-		"__kcfi_typeid_ksu_ksud_exit",
-		"__kcfi_typeid_ksu_ksud_init",
-		"__kcfi_typeid_ksu_persistent_allow_list",
-		"__kcfi_typeid_ksu_selinux_hide_drop_backup_if_unused",
-		"__kcfi_typeid_ksu_selinux_hide_exit",
-		"__kcfi_typeid_ksu_selinux_hide_handle_post_fs_data",
-		"__kcfi_typeid_ksu_selinux_hide_handle_second_stage",
-		"__kcfi_typeid_ksu_selinux_hide_init",
-		"__kcfi_typeid_ksu_throne_tracker_exit",
-		"__kcfi_typeid_ksu_throne_tracker_init",
-		"__kcfi_typeid_ksu_uid_policy_get_event_fd",
-		"__kcfi_typeid_ksu_uid_policy_get_snapshot",
-		"__kcfi_typeid_manager_or_root",
-		"__kcfi_typeid_noop_llseek",
-		"__kcfi_typeid_only_manager",
-		"__kcfi_typeid_only_root",
-		"__kcfi_typeid_require_load_policy_perm",
-		"__kcfi_typeid_setup_ksu_cred",
-		"__ksu_is_allow_uid",
-		"__ksu_is_allow_uid_for_current",
-		"__param_allow_shell",
-		"__param_block_modules",
-		"__param_force_feature",
-		"__param_norc",
-		"__param_preinit",
-		"__param_str_allow_shell",
-		"__param_str_block_modules",
-		"__param_str_force_feature",
-		"__param_str_norc",
-		"__param_str_preinit",
-		"add_rule",
-		"add_rule_raw",
-		"add_try_umount",
-		"add_type",
-		"add_type_rule",
-		"add_typeattribute",
-		"add_xperm_rule",
-		"add_xperm_rule_raw",
-		"allow_list",
-		"allow_list_count",
-		"allow_shell",
-		"allowed_for_su",
-		"always_allow",
-		"anon_inode_mnt",
-		"anon_ksu_fops",
-		"anon_ksu_ioctl",
-		"anon_ksu_release",
-		"apply_kernelsu_rules",
-		"backup_sepolicy",
-		"block_modules",
-		"block_modules_param_ops",
-		"block_modules_param_set",
-		"cache_sid",
-		"cached_adbd_sid",
-		"cached_init_sid",
-		"cached_manager_apk_path",
-		"cached_su_sid",
-		"cached_zygote_sid",
-		"check_argv",
-		"check_block",
-		"copy_config_to_buf",
-		"default_non_root_profile",
-		"default_root_profile",
-		"disable_seccomp",
-		"do_check_fastbootd",
-		"do_check_safemode",
-		"do_disable_escape_to_root",
-		"do_get_allow_list",
-		"do_get_allow_list_common",
-		"do_get_app_profile",
-		"do_get_deny_list",
-		"do_get_feature",
-		"do_get_info",
-		"do_get_info_legacy",
-		"do_get_manager_appid",
-		"do_get_sulog_fd",
-		"do_get_wrapper_fd",
-		"do_grant_root",
-		"do_lookup_symbols",
-		"do_manage_mark",
-		"do_new_get_allow_list",
-		"do_new_get_allow_list_common",
-		"do_new_get_deny_list",
-		"do_nuke_ext4_sysfs",
-		"do_persistent_allow_list",
-		"do_report_event",
-		"do_report_event.boot_complete_lock",
-		"do_report_event.post_fs_data_lock",
-		"do_report_event.services_started",
-		"do_set_app_profile",
-		"do_set_feature",
-		"do_set_init_pgrp",
-		"do_set_sepolicy",
-		"do_uid_granted_root",
-		"do_uid_should_umount",
-		"escape_to_root_for_adb_root",
-		"escape_to_root_for_init",
-		"escape_with_root_profile",
-		"fake_cmdline_or_bootconfig",
-		"fake_status",
-		"fake_status_initialize_key",
-		"feature_handlers",
-		"feature_mutex",
-		"feature_names",
-		"filenametr_cmp",
-		"filenametr_hash",
-		"find_kernel_symbol_exact",
-		"find_kernel_symbol_exact_cb",
-		"fops_proxy",
-		"force_feature_param_ops",
-		"force_feature_param_set",
-		"forced_mask",
-		"forced_pending",
-		"forced_values",
-		"fsnotify_ops",
-		"get_avtab_node",
-		"get_pkg_from_apk_dir_path",
-		"getenforce",
-		"handle_sepolicy",
-		"initialize_fake_status",
-		"is_adbd",
-		"is_first_zygote",
-		"is_init",
-		"is_init_second_stage_not_executed",
-		"is_ksu_domain",
-		"is_libadbroot_ok",
-		"is_libadbroot_ok.kLibAdbRoot",
-		"is_manager_apk",
-		"is_selinux_setup",
-		"is_selinux_setup.expected",
-		"is_task_ksu_domain",
-		"is_uid_exist",
-		"is_zygote",
-		"kallsyms_on_each_match_symbol_fn",
-		"kernel_adb_root_feature_get",
-		"kernel_adb_root_feature_set",
-		"KERNEL_SU_RC",
-		"kernel_umount_feature_get",
-		"kernel_umount_feature_set",
-		"kernel_umount_handler",
-		"kernelsu_exit",
-		"kernelsu_init",
-		"ksu_adb_root",
-		"ksu_adb_root_exit",
-		"ksu_adb_root_handle_execveat",
-		"ksu_adb_root_handler",
-		"ksu_adb_root_init",
-		"ksu_advance_original_types",
-		"ksu_allow",
-		"ksu_allowlist_exit",
-		"ksu_allowlist_init",
-		"ksu_allowxperm",
-		"ksu_attribute",
-		"ksu_auditallow",
-		"ksu_auditallowxperm",
-		"ksu_batch_cb",
-		"ksu_batch_entry_cmp",
-		"ksu_batch_key_cmp",
-		"ksu_boot_completed",
-		"ksu_create_file_wrapper",
-		"ksu_cred",
-		"ksu_defer_track_throne",
-		"ksu_deny",
-		"ksu_destroy_sepolicy",
-		"ksu_dontaudit",
-		"ksu_dontauditxperm",
-		"ksu_dup_sepolicy",
-		"ksu_enforce",
-		"ksu_event_queue_close",
-		"ksu_event_queue_destroy",
-		"ksu_event_queue_drop",
-		"ksu_event_queue_has_data",
-		"ksu_event_queue_init",
-		"ksu_event_queue_init.__key",
-		"ksu_event_queue_init.__key.1",
-		"ksu_event_queue_poll",
-		"ksu_event_queue_push",
-		"ksu_event_queue_read",
-		"ksu_exists",
-		"ksu_feature_apply_forced",
-		"ksu_feature_exit",
-		"ksu_feature_init",
-		"ksu_feature_is_forced",
-		"ksu_file_sid",
-		"ksu_file_wrapper_d_ops",
-		"ksu_file_wrapper_init",
-		"ksu_file_wrapper_inode_fops",
-		"ksu_first_match_cb",
-		"ksu_free_mark",
-		"ksu_fsnotify_group",
-		"ksu_genfscon",
-		"ksu_get_allow_list",
-		"ksu_get_app_profile",
-		"ksu_get_feature",
-		"ksu_get_root_profile",
-		"ksu_get_uid_policy_snapshot",
-		"ksu_get_user_arg_ptr",
-		"ksu_handle_execveat",
-		"ksu_handle_execveat_init",
-		"ksu_handle_execveat_ksud",
-		"ksu_handle_execveat_ksud.app_process",
-		"ksu_handle_execveat_ksud.system_bin_init",
-		"ksu_handle_execveat_sucompat",
-		"ksu_handle_faccessat",
-		"ksu_handle_inode_event",
-		"ksu_handle_input_handle_event",
-		"ksu_handle_post_execveat_sucompat",
-		"ksu_handle_setresuid",
-		"ksu_handle_stat",
-		"ksu_handle_sys_read",
-		"ksu_handle_sys_reboot",
-		"ksu_handle_umount",
-		"ksu_handle_vfs_fstat",
-		"ksu_init_symbol_resolver",
-		"ksu_install_fd",
-		"ksu_install_fd_tw_func",
-		"ksu_install_fd_with_permissions",
-		"ksu_install_file_wrapper",
-		"ksu_install_rc_hook",
-		"ksu_install_rc_hook.rc_hooked",
-		"ksu_install_su_fd",
-		"ksu_install_sulog_fd",
-		"ksu_invalidate_manager_uid",
-		"ksu_ioctl_handlers",
-		"ksu_is_fastbootd_requested",
-		"ksu_is_init_rc_hook_enabled",
-		"ksu_is_input_hook_enabled",
-		"ksu_is_safe_mode",
-		"ksu_is_safe_mode.safe_mode",
-		"ksu_is_su_session_fd",
-		"ksu_is_uid_granted_root",
-		"ksu_kernel_umount_enabled",
-		"ksu_kernel_umount_exit",
-		"ksu_kernel_umount_init",
-		"ksu_ksud_exit",
-		"ksu_ksud_init",
-		"ksu_load_allow_list",
-		"ksu_lookup_kernel_symbols",
-		"ksu_manager_appid",
-		"ksu_module_blacklist_exit",
-		"ksu_module_blacklist_init",
-		"ksu_module_mounted",
-		"ksu_no_custom_rc",
-		"ksu_observer_exit",
-		"ksu_observer_init",
-		"ksu_ops",
-		"ksu_original_types_generation",
-		"ksu_original_types_limit",
-		"ksu_original_types_policy",
-		"ksu_permissive",
-		"ksu_persistent_allow_list",
-		"ksu_preinit_enabled",
-		"ksu_preinit_enabled_param",
-		"ksu_preinit_exit",
-		"ksu_preinit_file",
-		"ksu_preinit_handle_execve",
-		"ksu_preinit_handle_post_execveat",
-		"ksu_preinit_init",
-		"ksu_preinit_release",
-		"ksu_preinit_runner_end",
-		"ksu_preinit_runner_start",
-		"ksu_prune_allowlist",
-		"ksu_put_app_profile",
-		"ksu_put_root_profile",
-		"ksu_rc_len",
-		"ksu_rc_pos",
-		"ksu_register_feature_handler",
-		"ksu_resolve_symbol_for_functable_hook",
-		"ksu_seccomp_allow_cache",
-		"ksu_seccomp_clear_cache",
-		"ksu_selinux_hide_drop_backup_if_unused",
-		"ksu_selinux_hide_enabled",
-		"ksu_selinux_hide_exit",
-		"ksu_selinux_hide_handle_post_fs_data",
-		"ksu_selinux_hide_handle_second_stage",
-		"ksu_selinux_hide_init",
-		"ksu_selinux_hide_running",
-		"ksu_selinux_inode",
-		"ksu_selinux_superblock",
-		"ksu_set_app_profile",
-		"ksu_set_feature",
-		"ksu_set_manager_appid",
-		"ksu_set_original_types",
-		"ksu_setuid_hook_exit",
-		"ksu_setuid_hook_init",
-		"ksu_setup_preinit_file",
-		"ksu_sha256",
-		"ksu_shell_su_adb_only",
-		"ksu_shell_su_adb_only_exit",
-		"ksu_shell_su_adb_only_init",
-		"ksu_shell_su_allowed_for_current",
-		"ksu_su_compat_enabled",
-		"ksu_sucompat_exit",
-		"ksu_sucompat_init",
-		"ksu_sulog_capture",
-		"ksu_sulog_capture_sucompat",
-		"ksu_sulog_emit_grant_root",
-		"ksu_sulog_emit_pending",
-		"ksu_sulog_enabled",
-		"ksu_sulog_events_exit",
-		"ksu_sulog_events_init",
-		"ksu_sulog_exit",
-		"ksu_sulog_fd_active",
-		"ksu_sulog_fd_exit",
-		"ksu_sulog_fd_init",
-		"ksu_sulog_fd_lock",
-		"ksu_sulog_fops",
-		"ksu_sulog_get_queue",
-		"ksu_sulog_init",
-		"ksu_sulog_is_enabled",
-		"ksu_sulog_poll",
-		"ksu_sulog_read",
-		"ksu_sulog_release",
-		"ksu_supercall_cleanup_state",
-		"ksu_supercall_dump_commands",
-		"ksu_supercall_handle_ioctl",
-		"ksu_supercall_handle_ioctl._rs",
-		"ksu_supercall_handle_ioctl._rs.1",
-		"ksu_supercall_reboot_handler",
-		"ksu_supercalls_exit",
-		"ksu_supercalls_init",
-		"ksu_throne_tracker_exit",
-		"ksu_throne_tracker_init",
-		"ksu_track_throne_tw_func",
-		"ksu_type",
-		"ksu_type_change",
-		"ksu_type_is_original",
-		"ksu_type_member",
-		"ksu_type_transition",
-		"ksu_typeattribute",
-		"ksu_uid_policy_changed",
-		"ksu_uid_policy_generation",
-		"ksu_uid_policy_get_event_fd",
-		"ksu_uid_policy_get_event_fd.__key",
-		"ksu_uid_policy_get_snapshot",
-		"ksu_uid_policy_mutex",
-		"ksu_uid_policy_notify",
-		"ksu_uid_should_umount",
-		"ksu_unregister_feature_handler",
-		"ksu_watch_dir_data_system",
-		"ksu_wrapper_compat_ioctl",
-		"ksu_wrapper_copy_file_range",
-		"ksu_wrapper_d_dname",
-		"ksu_wrapper_d_release",
-		"ksu_wrapper_fadvise",
-		"ksu_wrapper_fallocate",
-		"ksu_wrapper_fasync",
-		"ksu_wrapper_flock",
-		"ksu_wrapper_flush",
-		"ksu_wrapper_fsync",
-		"ksu_wrapper_get_unmapped_area",
-		"ksu_wrapper_iopoll",
-		"ksu_wrapper_iterate",
-		"ksu_wrapper_iterate_shared",
-		"ksu_wrapper_llseek",
-		"ksu_wrapper_lock",
-		"ksu_wrapper_mmap",
-		"ksu_wrapper_open",
-		"ksu_wrapper_poll",
-		"ksu_wrapper_read",
-		"ksu_wrapper_read_iter",
-		"ksu_wrapper_release",
-		"ksu_wrapper_remap_file_range",
-		"ksu_wrapper_sendpage",
-		"ksu_wrapper_setlease",
-		"ksu_wrapper_show_fdinfo",
-		"ksu_wrapper_splice_read",
-		"ksu_wrapper_splice_write",
-		"ksu_wrapper_unlocked_ioctl",
-		"ksu_wrapper_write",
-		"ksu_wrapper_write_iter",
-		"ksud_path",
-		"LH_SUS_PATH_LOOP",
-		"load_module_rc_once",
-		"load_module_rc_once.loaded",
-		"lookup_symbol_variant_cb",
-		"manager_or_root",
-		"module_rc_buf",
-		"module_rc_len",
-		"module_rc_pos",
-		"mount_list",
-		"mount_list_lock",
-		"my_actor",
-		"my_uname",
-		"nuke_ext4_sysfs",
-		"on_boot_completed",
-		"on_module_mounted",
-		"on_post_fs_data",
-		"on_post_fs_data.done",
-		"only_manager",
-		"only_root",
-		"OPEN_REDIRECT_HLIST",
-		"orig_read",
-		"orig_read_iter",
-		"policy_generation",
-		"policy_wait",
-		"priority_uid_filter_bitmap",
-		"put_perm_data",
-		"read_iter_proxy",
-		"read_proxy",
-		"require_load_policy_perm",
-		"reset_avc_cache",
-		"root_groups",
-		"sdcard_cleanup_dwork",
-		"sdcard_cleanup_scheduled",
-		"search_manager",
-		"selinux_hide_feature_get",
-		"selinux_hide_feature_set",
-		"selinux_hide_handler",
-		"selinux_hide_mutex",
-		"set_type_state",
-		"setenforce",
-		"setup_groups",
-		"setup_ksu_cred",
-		"setup_ld_preload",
-		"setup_ld_preload.kLdLibraryPath",
-		"setup_ld_preload.kLdPreload",
-		"setup_mount_ns",
-		"setup_selinux",
-		"sh_path",
-		"shell_su_adb_only_feature_get",
-		"shell_su_adb_only_feature_set",
-		"shell_su_adb_only_handler",
-		"su_compat_feature_get",
-		"su_compat_feature_set",
-		"su_compat_handler",
-		"su_path",
-		"sulog_feature_get",
-		"sulog_feature_set",
-		"sulog_handler",
-		"sulog_queue",
-		"SUS_AVD_ALLOWED_HLIST",
-		"SUS_KSTAT_HLIST",
-		"sus_path_uid_filter_bitmap",
-		"SUS_TYPE_HLIST",
-		"susfs_add_open_redirect",
-		"susfs_add_sus_avd_allowed_by_type",
-		"susfs_add_sus_avd_allowed_by_type._rs",
-		"susfs_add_sus_kstat",
-		"susfs_add_sus_map",
-		"susfs_add_sus_path",
-		"susfs_add_sus_path_loop",
-		"susfs_add_sus_type",
-		"susfs_add_sus_type._rs",
-		"susfs_alloc_non_unshare_ksu_vfsmnt",
-		"susfs_bootconfig_fake_list",
-		"susfs_enable_log",
-		"susfs_extra_works",
-		"susfs_fake_bootconfig_value",
-		"susfs_fake_cmdline_or_bootconfig_seqlock",
-		"susfs_fake_qstr_name",
-		"susfs_fsnotify_group",
-		"susfs_get_current_sid",
-		"susfs_get_enabled_features",
-		"susfs_get_non_sus_mnt_id_from_mnt",
-		"susfs_get_non_sus_vfsmnt_from_vfsmnt",
-		"susfs_get_sid_from_name",
-		"susfs_handle_sdcard_inode_event",
-		"susfs_init",
-		"susfs_init_sid",
-		"susfs_is_avc_log_spoofing_enabled",
-		"susfs_is_current_init_domain",
-		"susfs_is_current_ksu_domain",
-		"susfs_is_current_zygote_domain",
-		"susfs_is_current_zygote_next_domain",
-		"susfs_is_fake_cmdline_or_bootconfig_buffer_set",
-		"susfs_is_hide_sus_mnts_for_non_su_procs_enabled",
-		"susfs_is_inode_sus_kstat",
-		"susfs_is_inode_sus_path",
-		"susfs_is_log_enabled",
-		"susfs_is_priority_uid_filtered",
-		"susfs_is_sdcard_android_data_not_decrypted",
-		"susfs_is_sid_equal",
-		"susfs_is_sign_of_zn",
-		"susfs_is_sus_type_rcu",
-		"susfs_is_uid_allowed_for_sus_path",
-		"susfs_is_uname_spoof_buffer_set",
-		"susfs_is_vma_addr_sus",
-		"susfs_ksu_sid",
-		"susfs_mark_inode_sus_kstat",
-		"susfs_mark_sus_vma_addr_end_for_zn",
-		"susfs_mutex_lock_open_redirect",
-		"susfs_mutex_lock_priority_uid_filter",
-		"susfs_mutex_lock_sus_avd_allowed_hlist",
-		"susfs_mutex_lock_sus_kstat",
-		"susfs_mutex_lock_sus_path",
-		"susfs_mutex_lock_sus_path_uid_filter",
-		"susfs_mutex_lock_sus_type",
-		"susfs_open_redirect_spoof_do_proc_readlink",
-		"susfs_open_redirect_spoof_do_sys_openat",
-		"susfs_open_redirect_spoof_show_map_vma_srcu",
-		"susfs_open_redirect_spoof_vfs_readlink",
-		"susfs_parse_priority_app_names",
-		"susfs_parse_priority_app_strings",
-		"susfs_parse_sus_path_app_names",
-		"susfs_parse_sus_path_app_strings",
-		"susfs_priority_app_strings",
-		"susfs_priority_app_strings_running",
-		"susfs_priority_app_strings_worker",
-		"susfs_priv_app_sid",
-		"susfs_run_extra_works",
-		"susfs_sdcard_cleanup_fn",
-		"susfs_sdcard_monitor_fn",
-		"susfs_security_compute_av_user",
-		"susfs_security_context_str_to_sid",
-		"susfs_security_context_to_sid",
-		"susfs_security_context_to_sid_core",
-		"susfs_security_context_to_sid_default",
-		"susfs_security_context_to_sid_force",
-		"susfs_set_avc_log_spoofing",
-		"susfs_set_batch_sid",
-		"susfs_set_cmdline_or_bootconfig",
-		"susfs_set_hide_sus_mnts_for_non_su_procs",
-		"susfs_set_priority_uid_filter",
-		"susfs_set_priority_uid_filter.is_uid_filter_set_before",
-		"susfs_set_sus_path_uid_filter",
-		"susfs_set_sus_path_uid_filter.is_uid_filter_set_before",
-		"susfs_set_uname",
-		"susfs_show_mountinfo",
-		"susfs_show_variant",
-		"susfs_show_version",
-		"susfs_show_vfsmnt",
-		"susfs_show_vfsstat",
-		"susfs_spoof_avd_allowed_rcu",
-		"susfs_spoof_cmdline_or_bootconfig",
-		"susfs_spoof_uname",
-		"susfs_srcu_open_redirect",
-		"susfs_srcu_open_redirect_srcu_data",
-		"susfs_srcu_sus_path_loop",
-		"susfs_srcu_sus_path_loop_srcu_data",
-		"susfs_start_sdcard_monitor_fn",
-		"susfs_sus_kstat_spoof_generic_fillattr",
-		"susfs_sus_kstat_spoof_inotify_fdinfo",
-		"susfs_sus_kstat_spoof_proc_fd_seq_show",
-		"susfs_sus_kstat_spoof_show_map_vma",
-		"susfs_sus_kstat_spoof_vfs_statfs",
-		"susfs_sus_path_app_strings",
-		"susfs_sus_path_app_strings_running",
-		"susfs_sus_path_app_strings_worker",
-		"susfs_sus_vma_addr_end",
-		"susfs_sus_vma_addr_start",
-		"susfs_switch_to_ksu_domain",
-		"susfs_uname_seqlock",
-		"susfs_update_sus_kstat",
-		"susfs_watch_dir_data_media_0",
-		"susfs_zygote_next_sid",
-		"susfs_zygote_sid",
-		"throne_tracker_mutex",
-		"track_throne",
-		"uid_policy_fops",
-		"uid_policy_poll",
-		"uid_policy_read",
-		"uid_policy_release",
-		"volumedown_pressed_count",
-		"volumeup_pressed_count",
-		NULL
-	};
-
-	/* Symbol names that exactly match to the following are ignored.*/
-	static const char * const ignored_symbols[] = {
-		/*
-		 * Symbols which vary between passes. Passes 1 and 2 must have
-		 * identical symbol lists. The kallsyms_* symbols below are
-		 * only added after pass 1, they would be included in pass 2
-		 * when --all-symbols is specified so exclude them to get a
-		 * stable symbol list.
-		 */
-		"kallsyms_addresses",
-		"kallsyms_offsets",
-		"kallsyms_relative_base",
-		"kallsyms_num_syms",
-		"kallsyms_names",
-		"kallsyms_markers",
-		"kallsyms_token_table",
-		"kallsyms_token_index",
-		/* Exclude linker generated symbols which vary between passes */
-		"_SDA_BASE_",		/* ppc */
-		"_SDA2_BASE_",		/* ppc */
-		NULL
-	};
-
-	/* Symbol names that begin with the following are ignored.*/
-	static const char * const ignored_prefixes[] = {
-		"$",			/* local symbols for ARM, MIPS, etc. */
-		".LASANPC",		/* s390 kasan local symbols */
-		"__crc_",		/* modversions */
-		"__efistub_",		/* arm64 EFI stub namespace */
-		"__kvm_nvhe_",		/* arm64 non-VHE KVM namespace */
-		"__AArch64ADRPThunk_",	/* arm64 lld */
-		"__ARMV5PILongThunk_",	/* arm lld */
-		"__ARMV7PILongThunk_",
-		"__ThumbV7PILongThunk_",
-		"__LA25Thunk_",		/* mips lld */
-		"__microLA25Thunk_",
-		NULL
-	};
-
-	/* Symbol names that end with the following are ignored.*/
-	static const char * const ignored_suffixes[] = {
-		"_from_arm",		/* arm */
-		"_from_thumb",		/* arm */
-		"_veneer",		/* arm */
-		NULL
-	};
-
-	/* Symbol names that contain the following are ignored.*/
-	static const char * const ignored_matches[] = {
-		".long_branch.",	/* ppc stub */
-		".plt_branch.",		/* ppc stub */
-		NULL
-	};
-
-	const char * const *p;
-
-	if (ksu_susfs_symbol_hide)
-		for (p = ksu_susfs_prefixes; *p; p++)
-			if (!strcmp(name, *p))
-				return true;
-
-	for (p = ignored_symbols; *p; p++)
-		if (!strcmp(name, *p))
-			return true;
-
-	for (p = ignored_prefixes; *p; p++)
-		if (!strncmp(name, *p, strlen(*p)))
-			return true;
-
-	for (p = ignored_suffixes; *p; p++) {
-		int l = strlen(name) - strlen(*p);
-
-		if (l >= 0 && !strcmp(name + l, *p))
-			return true;
-	}
-
-	for (p = ignored_matches; *p; p++) {
-		if (strstr(name, *p))
-			return true;
-	}
-
-	if (type == 'U' || type == 'u')
-		return true;
-	/* exclude debugging symbols */
-	if (type == 'N' || type == 'n')
+	if (type == 'u' || type == 'n')
 		return true;
 
 	if (toupper(type) == 'A') {
@@ -771,24 +112,41 @@ static void check_symbol_range(const char *sym, unsigned long long addr,
 	}
 }
 
-static struct sym_entry *read_symbol(FILE *in)
+static struct sym_entry *read_symbol(FILE *in, char **buf, size_t *buf_len)
 {
-	char name[500], type;
+	char *name, type, *p;
 	unsigned long long addr;
-	unsigned int len;
+	size_t len;
+	ssize_t readlen;
 	struct sym_entry *sym;
-	int rc;
 
-	rc = fscanf(in, "%llx %c %499s\n", &addr, &type, name);
-	if (rc != 3) {
-		if (rc != EOF && fgets(name, 500, in) == NULL)
-			fprintf(stderr, "Read error or end of file.\n");
+	errno = 0;
+	readlen = getline(buf, buf_len, in);
+	if (readlen < 0) {
+		if (errno) {
+			perror("read_symbol");
+			exit(EXIT_FAILURE);
+		}
 		return NULL;
 	}
-	if (strlen(name) >= KSYM_NAME_LEN) {
+
+	if ((*buf)[readlen - 1] == '\n')
+		(*buf)[readlen - 1] = 0;
+
+	addr = strtoull(*buf, &p, 16);
+
+	if (*buf == p || *p++ != ' ' || !isascii((type = *p++)) || *p++ != ' ') {
+		fprintf(stderr, "line format error\n");
+		exit(EXIT_FAILURE);
+	}
+
+	name = p;
+	len = strlen(name);
+
+	if (len >= KSYM_NAME_LEN) {
 		fprintf(stderr, "Symbol %s too long for kallsyms (%zu >= %d).\n"
 				"Please increase KSYM_NAME_LEN both in kernel and kallsyms.c\n",
-			name, strlen(name), KSYM_NAME_LEN);
+			name, len, KSYM_NAME_LEN);
 		return NULL;
 	}
 
@@ -800,24 +158,16 @@ static struct sym_entry *read_symbol(FILE *in)
 		return NULL;
 
 	check_symbol_range(name, addr, text_ranges, ARRAY_SIZE(text_ranges));
-	check_symbol_range(name, addr, &percpu_range, 1);
 
 	/* include the type field in the symbol name, so that it gets
 	 * compressed together */
+	len++;
 
-	len = strlen(name) + 1;
-
-	sym = malloc(sizeof(*sym) + len + 1);
-	if (!sym) {
-		fprintf(stderr, "kallsyms failure: "
-			"unable to allocate required amount of memory\n");
-		exit(EXIT_FAILURE);
-	}
+	sym = xmalloc(sizeof(*sym) + len + 1);
 	sym->addr = addr;
 	sym->len = len;
 	sym->sym[0] = type;
 	strcpy(sym_name(sym), name);
-	sym->percpu_absolute = 0;
 
 	return sym;
 }
@@ -838,6 +188,11 @@ static int symbol_in_range(const struct sym_entry *s,
 	return 0;
 }
 
+static bool string_starts_with(const char *s, const char *prefix)
+{
+	return strncmp(s, prefix, strlen(prefix)) == 0;
+}
+
 static int symbol_valid(const struct sym_entry *s)
 {
 	const char *name = sym_name(s);
@@ -845,6 +200,14 @@ static int symbol_valid(const struct sym_entry *s)
 	/* if --all-symbols is not specified, then symbols outside the text
 	 * and inittext sections are discarded */
 	if (!all_symbols) {
+		/*
+		 * Symbols starting with __start and __stop are used to denote
+		 * section boundaries, and should always be included:
+		 */
+		if (string_starts_with(name, "__start_") ||
+		    string_starts_with(name, "__stop_"))
+			return 1;
+
 		if (symbol_in_range(s, text_ranges,
 				    ARRAY_SIZE(text_ranges)) == 0)
 			return 0;
@@ -880,36 +243,38 @@ static void shrink_table(void)
 		}
 	}
 	table_cnt = pos;
-
-	/* When valid symbol is not registered, exit to error */
-	if (!table_cnt) {
-		fprintf(stderr, "No valid symbol.\n");
-		exit(1);
-	}
 }
 
-static void read_map(FILE *in)
+static void read_map(const char *in)
 {
+	FILE *fp;
 	struct sym_entry *sym;
+	char *buf = NULL;
+	size_t buflen = 0;
 
-	while (!feof(in)) {
-		sym = read_symbol(in);
+	fp = fopen(in, "r");
+	if (!fp) {
+		perror(in);
+		exit(1);
+	}
+
+	while (!feof(fp)) {
+		sym = read_symbol(fp, &buf, &buflen);
 		if (!sym)
 			continue;
 
-		sym->start_pos = table_cnt;
+		sym->seq = table_cnt;
 
 		if (table_cnt >= table_size) {
 			table_size += 10000;
-			table = realloc(table, sizeof(*table) * table_size);
-			if (!table) {
-				fprintf(stderr, "out of memory\n");
-				exit (1);
-			}
+			table = xrealloc(table, sizeof(*table) * table_size);
 		}
 
 		table[table_cnt++] = sym;
 	}
+
+	free(buf);
+	fclose(fp);
 }
 
 static void output_label(const char *label)
@@ -917,15 +282,6 @@ static void output_label(const char *label)
 	printf(".globl %s\n", label);
 	printf("\tALGN\n");
 	printf("%s:\n", label);
-}
-
-/* Provide proper symbols relocatability by their '_text' relativeness. */
-static void output_address(unsigned long long addr)
-{
-	if (_text <= addr)
-		printf("\tPTR\t_text + %#llx\n", addr - _text);
-	else
-		printf("\tPTR\t_text - %#llx\n", _text - addr);
 }
 
 /* uncompress a compressed symbol. When this function is called, the best table
@@ -955,16 +311,36 @@ static int expand_symbol(const unsigned char *data, int len, char *result)
 	return total;
 }
 
-static int symbol_absolute(const struct sym_entry *s)
+static int compare_names(const void *a, const void *b)
 {
-	return s->percpu_absolute;
+	int ret;
+	const struct sym_entry *sa = *(const struct sym_entry **)a;
+	const struct sym_entry *sb = *(const struct sym_entry **)b;
+
+	ret = strcmp(sym_name(sa), sym_name(sb));
+	if (!ret) {
+		if (sa->addr > sb->addr)
+			return 1;
+		else if (sa->addr < sb->addr)
+			return -1;
+
+		/* keep old order */
+		return (int)(sa->seq - sb->seq);
+	}
+
+	return ret;
+}
+
+static void sort_symbols_by_name(void)
+{
+	qsort(table, table_cnt, sizeof(table[0]), compare_names);
 }
 
 static void write_src(void)
 {
 	unsigned int i, k, off;
 	unsigned int best_idx[256];
-	unsigned int *markers;
+	unsigned int *markers, markers_cnt;
 	char buf[KSYM_NAME_LEN];
 
 	printf("#include <asm/bitsperlong.h>\n");
@@ -978,85 +354,63 @@ static void write_src(void)
 
 	printf("\t.section .rodata, \"a\"\n");
 
-	if (!base_relative)
-		output_label("kallsyms_addresses");
-	else
-		output_label("kallsyms_offsets");
-
-	for (i = 0; i < table_cnt; i++) {
-		if (base_relative) {
-			/*
-			 * Use the offset relative to the lowest value
-			 * encountered of all relative symbols, and emit
-			 * non-relocatable fixed offsets that will be fixed
-			 * up at runtime.
-			 */
-
-			long long offset;
-			int overflow;
-
-			if (!absolute_percpu) {
-				offset = table[i]->addr - relative_base;
-				overflow = (offset < 0 || offset > UINT_MAX);
-			} else if (symbol_absolute(table[i])) {
-				offset = table[i]->addr;
-				overflow = (offset < 0 || offset > INT_MAX);
-			} else {
-				offset = relative_base - table[i]->addr - 1;
-				overflow = (offset < INT_MIN || offset >= 0);
-			}
-			if (overflow) {
-				fprintf(stderr, "kallsyms failure: "
-					"%s symbol value %#llx out of range in relative mode\n",
-					symbol_absolute(table[i]) ? "absolute" : "relative",
-					table[i]->addr);
-				exit(EXIT_FAILURE);
-			}
-			printf("\t.long\t%#x\n", (int)offset);
-		} else if (!symbol_absolute(table[i])) {
-			output_address(table[i]->addr);
-		} else {
-			printf("\tPTR\t%#llx\n", table[i]->addr);
-		}
-	}
-	printf("\n");
-
-	if (base_relative) {
-		output_label("kallsyms_relative_base");
-		output_address(relative_base);
-		printf("\n");
-	}
-
 	output_label("kallsyms_num_syms");
 	printf("\t.long\t%u\n", table_cnt);
 	printf("\n");
 
 	/* table of offset markers, that give the offset in the compressed stream
 	 * every 256 symbols */
-	markers = malloc(sizeof(unsigned int) * ((table_cnt + 255) / 256));
-	if (!markers) {
-		fprintf(stderr, "kallsyms failure: "
-			"unable to allocate required memory\n");
-		exit(EXIT_FAILURE);
-	}
+	markers_cnt = (table_cnt + 255) / 256;
+	markers = xmalloc(sizeof(*markers) * markers_cnt);
 
 	output_label("kallsyms_names");
 	off = 0;
 	for (i = 0; i < table_cnt; i++) {
 		if ((i & 0xFF) == 0)
 			markers[i >> 8] = off;
+		table[i]->seq = i;
 
-		printf("\t.byte 0x%02x", table[i]->len);
+		/* There cannot be any symbol of length zero. */
+		if (table[i]->len == 0) {
+			fprintf(stderr, "kallsyms failure: "
+				"unexpected zero symbol length\n");
+			exit(EXIT_FAILURE);
+		}
+
+		/* Only lengths that fit in up-to-two-byte ULEB128 are supported. */
+		if (table[i]->len > 0x3FFF) {
+			fprintf(stderr, "kallsyms failure: "
+				"unexpected huge symbol length\n");
+			exit(EXIT_FAILURE);
+		}
+
+		/* Encode length with ULEB128. */
+		if (table[i]->len <= 0x7F) {
+			/* Most symbols use a single byte for the length. */
+			printf("\t.byte 0x%02x", table[i]->len);
+			off += table[i]->len + 1;
+		} else {
+			/* "Big" symbols use two bytes. */
+			printf("\t.byte 0x%02x, 0x%02x",
+				(table[i]->len & 0x7F) | 0x80,
+				(table[i]->len >> 7) & 0x7F);
+			off += table[i]->len + 2;
+		}
 		for (k = 0; k < table[i]->len; k++)
 			printf(", 0x%02x", table[i]->sym[k]);
-		printf("\n");
 
-		off += table[i]->len + 1;
+		/*
+		 * Now that we wrote out the compressed symbol name, restore the
+		 * original name and print it in the comment.
+		 */
+		expand_symbol(table[i]->sym, table[i]->len, buf);
+		strcpy((char *)table[i]->sym, buf);
+		printf("\t/* %s */\n", table[i]->sym);
 	}
 	printf("\n");
 
 	output_label("kallsyms_markers");
-	for (i = 0; i < ((table_cnt + 255) >> 8); i++)
+	for (i = 0; i < markers_cnt; i++)
 		printf("\t.long\t%u\n", markers[i]);
 	printf("\n");
 
@@ -1075,6 +429,47 @@ static void write_src(void)
 	output_label("kallsyms_token_index");
 	for (i = 0; i < 256; i++)
 		printf("\t.short\t%d\n", best_idx[i]);
+	printf("\n");
+
+	output_label("kallsyms_offsets");
+
+	for (i = 0; i < table_cnt; i++) {
+		/*
+		 * Use the offset relative to the lowest value
+		 * encountered of all relative symbols, and emit
+		 * non-relocatable fixed offsets that will be fixed
+		 * up at runtime.
+		 */
+
+		long long offset;
+
+		offset = table[i]->addr - relative_base;
+		if (offset < 0 || offset > UINT_MAX) {
+			fprintf(stderr, "kallsyms failure: "
+				"relative symbol value %#llx out of range\n",
+				table[i]->addr);
+			exit(EXIT_FAILURE);
+		}
+		printf("\t.long\t%#x\t/* %s */\n", (int)offset, table[i]->sym);
+	}
+	printf("\n");
+
+	output_label("kallsyms_relative_base");
+	/* Provide proper symbols relocatability by their '_text' relativeness. */
+	if (_text <= relative_base)
+		printf("\tPTR\t_text + %#llx\n", relative_base - _text);
+	else
+		printf("\tPTR\t_text - %#llx\n", _text - relative_base);
+	printf("\n");
+
+	sort_symbols_by_name();
+	output_label("kallsyms_seqs_of_names");
+	for (i = 0; i < table_cnt; i++)
+		printf("\t.byte 0x%02x, 0x%02x, 0x%02x\t/* %s */\n",
+			(unsigned char)(table[i]->seq >> 16),
+			(unsigned char)(table[i]->seq >> 8),
+			(unsigned char)(table[i]->seq >> 0),
+		       table[i]->sym);
 	printf("\n");
 }
 
@@ -1100,7 +495,7 @@ static void forget_symbol(const unsigned char *symbol, int len)
 }
 
 /* do the initial token count */
-static void build_initial_tok_table(void)
+static void build_initial_token_table(void)
 {
 	unsigned int i;
 
@@ -1225,7 +620,7 @@ static void insert_real_symbols_in_table(void)
 
 static void optimize_token_table(void)
 {
-	build_initial_tok_table();
+	build_initial_token_table();
 
 	insert_real_symbols_in_table();
 
@@ -1298,7 +693,7 @@ static int compare_symbols(const void *a, const void *b)
 		return wa - wb;
 
 	/* sort by initial order, so that other symbols are left undisturbed */
-	return sa->start_pos - sb->start_pos;
+	return sa->seq - sb->seq;
 }
 
 static void sort_symbols(void)
@@ -1306,64 +701,40 @@ static void sort_symbols(void)
 	qsort(table, table_cnt, sizeof(table[0]), compare_symbols);
 }
 
-static void make_percpus_absolute(void)
-{
-	unsigned int i;
-
-	for (i = 0; i < table_cnt; i++)
-		if (symbol_in_range(table[i], &percpu_range, 1)) {
-			/*
-			 * Keep the 'A' override for percpu symbols to
-			 * ensure consistent behavior compared to older
-			 * versions of this tool.
-			 */
-			table[i]->sym[0] = 'A';
-			table[i]->percpu_absolute = 1;
-		}
-}
-
 /* find the minimum non-absolute symbol address */
 static void record_relative_base(void)
 {
-	unsigned int i;
-
-	for (i = 0; i < table_cnt; i++)
-		if (!symbol_absolute(table[i])) {
-			/*
-			 * The table is sorted by address.
-			 * Take the first non-absolute symbol value.
-			 */
-			relative_base = table[i]->addr;
-			return;
-		}
+	/*
+	 * The table is sorted by address.
+	 * Take the first symbol value.
+	 */
+	if (table_cnt)
+		relative_base = table[0]->addr;
 }
 
 int main(int argc, char **argv)
 {
-	if (argc >= 2) {
-		int i;
-		for (i = 1; i < argc; i++) {
-			if(strcmp(argv[i], "--all-symbols") == 0)
-				all_symbols = 1;
-			else if (strcmp(argv[i], "--ksu-susfs-symbol-hide") == 0)
-				ksu_susfs_symbol_hide = 1;
-			else if (strcmp(argv[i], "--absolute-percpu") == 0)
-				absolute_percpu = 1;
-			else if (strcmp(argv[i], "--base-relative") == 0)
-				base_relative = 1;
-			else
-				usage();
-		}
-	} else if (argc != 1)
+	while (1) {
+		static const struct option long_options[] = {
+			{"all-symbols",     no_argument, &all_symbols,     1},
+			{},
+		};
+
+		int c = getopt_long(argc, argv, "", long_options, NULL);
+
+		if (c == -1)
+			break;
+		if (c != 0)
+			usage();
+	}
+
+	if (optind >= argc)
 		usage();
 
-	read_map(stdin);
+	read_map(argv[optind]);
 	shrink_table();
-	if (absolute_percpu)
-		make_percpus_absolute();
 	sort_symbols();
-	if (base_relative)
-		record_relative_base();
+	record_relative_base();
 	optimize_token_table();
 	write_src();
 

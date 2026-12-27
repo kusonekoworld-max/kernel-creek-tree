@@ -10,11 +10,8 @@
 #include <linux/of.h>
 #include <linux/reboot.h>
 #include <linux/reboot-mode.h>
-#include <linux/string.h>
-#include <linux/slab.h>
 
 #define PREFIX "mode-"
-#define MAX_REBOOT_REASON_LEN 30
 
 struct mode_info {
 	const char *mode;
@@ -26,20 +23,29 @@ static unsigned int get_reboot_mode_magic(struct reboot_mode_driver *reboot,
 					  const char *cmd)
 {
 	const char *normal = "normal";
-	int magic = 0;
 	struct mode_info *info;
+	char cmd_[110];
 
 	if (!cmd)
 		cmd = normal;
 
-	list_for_each_entry(info, &reboot->head, list) {
-		if (!strcmp(info->mode, cmd)) {
-			magic = info->magic;
-			break;
-		}
-	}
+	list_for_each_entry(info, &reboot->head, list)
+		if (!strcmp(info->mode, cmd))
+			return info->magic;
 
-	return magic;
+	/* try to match again, replacing characters impossible in DT */
+	if (strscpy(cmd_, cmd, sizeof(cmd_)) == -E2BIG)
+		return 0;
+
+	strreplace(cmd_, ' ', '-');
+	strreplace(cmd_, ',', '-');
+	strreplace(cmd_, '/', '-');
+
+	list_for_each_entry(info, &reboot->head, list)
+		if (!strcmp(info->mode, cmd_))
+			return info->magic;
+
+	return 0;
 }
 
 static int reboot_mode_notify(struct notifier_block *this,
@@ -47,22 +53,9 @@ static int reboot_mode_notify(struct notifier_block *this,
 {
 	struct reboot_mode_driver *reboot;
 	unsigned int magic;
-	char *reason = NULL;
-
-	if (cmd) {
-		reason = kmalloc(MAX_REBOOT_REASON_LEN, GFP_KERNEL);
-		if (!reason)
-			return -ENOMEM;
-
-		strscpy(reason, (char *)cmd, MAX_REBOOT_REASON_LEN);
-	}
-
-	/* Before comparing to modes retrieved via DT, replace ' ' by '-' */
-	if (reason && strnstr(reason, " ", strlen(reason)))
-		strreplace(reason, ' ', '-');
 
 	reboot = container_of(this, struct reboot_mode_driver, reboot_notifier);
-	magic = get_reboot_mode_magic(reboot, reason);
+	magic = get_reboot_mode_magic(reboot, cmd);
 	if (magic)
 		reboot->write(reboot, magic);
 

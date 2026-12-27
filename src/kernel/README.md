@@ -1,93 +1,183 @@
-# creek on Linux 5.15.227: reproducible build
+# How do I submit patches to Android Common Kernels
 
-This fork carries the work of bringing Xiaomi's `creek-v-oss` kernel drop (POCO M7 4G /
-Redmi 15 4G, Snapdragon 685 / SM6225 "khaje") to **Android13-5.15.227**, and the out-of-tree
-module trees rebuilt against it.
+1. BEST: Make all of your changes to upstream Linux. If appropriate, backport to the stable releases.
+   These patches will be merged automatically in the corresponding common kernels. If the patch is already
+   in upstream Linux, post a backport of the patch that conforms to the patch requirements below.
+   - Do not send patches upstream that contain only symbol exports. To be considered for upstream Linux,
+additions of `EXPORT_SYMBOL_GPL()` require an in-tree modular driver that uses the symbol -- so include
+the new driver or changes to an existing driver in the same patchset as the export.
+   - When sending patches upstream, the commit message must contain a clear case for why the patch
+is needed and beneficial to the community. Enabling out-of-tree drivers or functionality is not
+a persuasive case.
 
-| branch | what it is |
-|---|---|
-| `creek-v-oss` | MiCode's untouched drop, 5.15.167 |
-| `creek-167` | the same tree, named for the version it actually is |
-| **`creek-5.15.227`** | **the work: ACK 5.15.227 + the BSP delta, builds green** |
+2. LESS GOOD: Develop your patches out-of-tree (from an upstream Linux point-of-view). Unless these are
+   fixing an Android-specific bug, these are very unlikely to be accepted unless they have been
+   coordinated with kernel-team@android.com. If you want to proceed, post a patch that conforms to the
+   patch requirements below.
 
-## Status
+# Common Kernel patch requirements
 
-| piece | result |
-|---|---|
-| kernel `Image` | 48,896,512 B, Full LTO + CFI (`CLANG_VERSION=140007`) |
-| kernel modules | **283 `.ko`** |
-| `module_layout` | **`0x0222dd63`** = stock's (KMI generation 8) |
-| vermagic | `5.15.227 SMP preempt mod_unload modversions aarch64` |
-| `Module.symvers` | 17,223 exports |
-| audio techpack | **34 `.ko`**, 0 unresolved imports |
-| camera techpack | **`camera.ko`** (32.5 MB) |
-| wlan techpack | **`wlan.ko`**, 420 imports, 0 unresolved |
-| display techpack | **blocked**: `msm/mi_disp/` was never published for creek |
+- All patches must conform to the Linux kernel coding standards and pass `scripts/checkpatch.pl`
+- Patches shall not break gki_defconfig or allmodconfig builds for arm, arm64, x86, x86_64 architectures
+(see  https://source.android.com/setup/build/building-kernels)
+- If the patch is not merged from an upstream branch, the subject must be tagged with the type of patch:
+`UPSTREAM:`, `BACKPORT:`, `FROMGIT:`, `FROMLIST:`, or `ANDROID:`.
+- All patches must have a `Change-Id:` tag (see https://gerrit-review.googlesource.com/Documentation/user-changeid.html)
+- If an Android bug has been assigned, there must be a `Bug:` tag.
+- All patches must have a `Signed-off-by:` tag by the author and the submitter
 
-## How the 5.15.227 branch was made, and why not by a plain merge
+Additional requirements are listed below based on patch type
 
-`creek-v-oss` is **one squashed commit** whose parent holds 5.15.78 content, so `git merge`
-picks 5.15.78 as the merge base and produces **804 bogus conflicts**. The honest operation is:
+## Requirements for backports from mainline Linux: `UPSTREAM:`, `BACKPORT:`
 
-1. take ACK `android13-5.15.167_r00` (`4c8c55d13`) as the base the BSP was actually cut from;
-2. make a synthetic commit whose **tree** is the BSP drop and whose **parent** is that base
-   (`9909bfe72`, "creek: Xiaomi BSP drop applied on Android13-5.15.167");
-3. merge ACK `android13-5.15-lts` (5.15.227) into it: **72 real conflicts**, 20 areas;
-4. resolve them by taking the **BSP copy verbatim** (a half-merged driver is not consistent;
-   one attempt at hunk-merging `net/qrtr/af_qrtr.c` produced xarray-vs-radix_tree errors).
+- If the patch is a cherry-pick from Linux mainline with no changes at all
+    - tag the patch subject with `UPSTREAM:`.
+    - add upstream commit information with a `(cherry picked from commit ...)` line
+    - if applicable, prefer to cherry-pick the commit from the corresponding LTS branch.
+    - append new signature tags (e.g. `Bug:`, `Change-Id:`, etc.) at the end to keep the
+      chronological order.
+    - Example:
+        - if the upstream commit message is
+```
+        important patch from upstream
 
-The upstream hunks skipped in those 72 files are the only content not carried forward.
+        This is the detailed description of the important patch
 
-## Reproducing the build
+        Signed-off-by: Fred Jones <fred.jones@foo.org>
+```
+>- then Joe Smith would upload the patch for the common kernel as
+```
+        UPSTREAM: important patch from upstream
 
-```bash
-# 1. the drop's own compiler: clang-r450784e = Android clang 14.0.7, build id 8508608
-#    (the default prebuilts branch pruned it; it lives on a Pixel android13 ref)
-curl -sSfL -o clang.tar.gz \
-  'https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android-gs-bluejay-5.10-android13-qpr3/clang-r450784e.tar.gz'
+        This is the detailed description of the important patch
 
-# 2. configure (toolchain MUST be on the make command line: kbuild assigns CC itself,
-#    and an exported CC is silently ignored, giving gcc + LTO_NONE + CFI off)
-make O=out ARCH=arm64 CC=$TC/clang LD=$TC/ld.lld AR=$TC/llvm-ar NM=$TC/llvm-nm \
-     OBJCOPY=$TC/llvm-objcopy LLVM_IAS=1 gki_defconfig
-./scripts/kconfig/merge_config.sh -m -O out out/.config \
-     arch/arm64/configs/vendor/creek_GKI.config
-make O=out ARCH=arm64 <same tool vars> olddefconfig
+        Signed-off-by: Fred Jones <fred.jones@foo.org>
 
-# 3. build
-make -j$(nproc) O=out ARCH=arm64 <same tool vars> Image modules
+        Bug: 135791357
+        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
+        (cherry picked from commit c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
+        Signed-off-by: Joe Smith <joe.smith@foo.org>
 ```
 
-Gates that must hold afterwards:
-
+- If the patch requires any changes from the upstream version, tag the patch with `BACKPORT:`
+instead of `UPSTREAM:`.
+    - use the same tags as `UPSTREAM:`
+    - add comments about the changes under the `(cherry picked from commit ...)` line
+    - Example:
 ```
-CONFIG_CC_IS_CLANG=y   CONFIG_CLANG_VERSION=140007
-CONFIG_LTO_CLANG_FULL=y   CONFIG_CFI_CLANG=y
-module_layout == 0x0222dd63
+        BACKPORT: important patch from upstream
+
+        This is the detailed description of the important patch
+
+        Signed-off-by: Fred Jones <fred.jones@foo.org>
+
+        Bug: 135791357
+        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
+        (cherry picked from commit c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
+        [joe: Resolved minor conflict in drivers/foo/bar.c ]
+        Signed-off-by: Joe Smith <joe.smith@foo.org>
 ```
 
-## The out-of-tree trees
+## Requirements for other backports: `FROMGIT:`, `FROMLIST:`,
 
-Each is its own repo here too: `kernel_devicetree`, `kernel_build`,
-`vendor_qcom_opensource_{audio,camera,wlan,data}-kernel`,
-`vendor_opensource_display-drivers`, `vendor_qcom_proprietary_{display,camera}-devicetree`.
+- If the patch has been merged into an upstream maintainer tree, but has not yet
+been merged into Linux mainline
+    - tag the patch subject with `FROMGIT:`
+    - add info on where the patch came from as `(cherry picked from commit <sha1> <repo> <branch>)`.
+This must be a branch on a tree which is normally merged into Linus's tree and is not rebased. For
+example, don't use `linux-next` which is rebased and never directly merged into Linus's tree, but
+you *can* use SHAs from `net` *or* `net-next`, which are merged into Linus's tree at various points
+in the release.
+    - if changes were required, use `BACKPORT: FROMGIT:`
+    - Example:
+        - if the commit message in the maintainer tree is
+```
+        important patch from upstream
 
-They are built against the kernel out-dir as `techpack/<name>` (the QC `kernel_platform`
-layout). Branch `creek-v-oss` in the audio/camera/wlan repos carries the fixes each needed;
-see the commit messages, which name the exact vendor-build contract each one restores.
+        This is the detailed description of the important patch
 
-Two of those findings are worth knowing before touching any QC techpack with plain `make`:
+        Signed-off-by: Fred Jones <fred.jones@foo.org>
+```
+>- then Joe Smith would upload the patch for the common kernel as
+```
+        FROMGIT: important patch from upstream
 
-* **`cppflags-y` is not a kbuild variable.** Mainline honours `ccflags-y`/`asflags-y` only.
-  These trees emit feature defines through `cppflags-y`, so a bare `make M=` build compiles
-  *half* the feature set. The symptom is a `.c` that defines a function its own header
-  stubs, because the source saw the define and the header did not.
-* **bus and feature *object lists* are gated on make variables** (`CONFIG_HIF_PCI`,
-  `CONFIG_QCACLD_WLAN_LFR3`, ...), not on the `-D` defines of the same name. Passing only
-  the define compiles the callers and not the definitions, and modpost says so.
+        This is the detailed description of the important patch
 
-## Licences
+        Signed-off-by: Fred Jones <fred.jones@foo.org>
 
-The kernel is GPL-2.0; the vendor trees carry their own (dual BSD/GPL for wlan). This fork
-only adds build-adaptation commits; upstream authorship is preserved in every commit that
-is not one of ours.
+        Bug: 135791357
+        (cherry picked from commit 878a2fd9de10b03d11d2f622250285c7e63deace
+         https://git.kernel.org/pub/scm/linux/kernel/git/foo/bar.git test-branch)
+        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
+        Signed-off-by: Joe Smith <joe.smith@foo.org>
+```
+
+
+- If the patch has been submitted to LKML, but not accepted into any maintainer tree
+    - tag the patch subject with `FROMLIST:`
+    - add a `Link:` tag with a link to the submittal on lore.kernel.org
+    - add a `Bug:` tag with the Android bug (required for patches not accepted into
+a maintainer tree)
+    - if changes were required, use `BACKPORT: FROMLIST:`
+    - Example:
+```
+        FROMLIST: important patch from upstream
+
+        This is the detailed description of the important patch
+
+        Signed-off-by: Fred Jones <fred.jones@foo.org>
+
+        Bug: 135791357
+        Link: https://lore.kernel.org/lkml/20190619171517.GA17557@someone.com/
+        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
+        Signed-off-by: Joe Smith <joe.smith@foo.org>
+```
+
+- If a patch has been submitted to the community, but rejected, do NOT use the
+  `FROMLIST:` tag to try to hide this fact.  Use the `ANDROID:` tag as
+  described below as this must be considered as an Android-specific submission,
+  not an upstream submission as the community will not accept these changes
+  as-is.
+
+## Requirements for Android-specific patches: `ANDROID:`
+
+- If the patch is fixing a bug to Android-specific code
+    - tag the patch subject with `ANDROID:`
+    - add a `Fixes:` tag that cites the patch with the bug
+    - Example:
+```
+        ANDROID: fix android-specific bug in foobar.c
+
+        This is the detailed description of the important fix
+
+        Fixes: 1234abcd2468 ("foobar: add cool feature")
+        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
+        Signed-off-by: Joe Smith <joe.smith@foo.org>
+```
+
+- If the patch is a new feature
+    - tag the patch subject with `ANDROID:`
+    - add a `Bug:` tag with the Android bug (required for android-specific features)
+
+## Requirements for revert patches:
+
+- Add a reason for the revert
+- Do not delete or modify the revert information that is generated when using
+`git revert`
+- If modifications have been made after creating the revert, include a list of
+these in the commit message
+- Example:
+```
+        Revert "ANDROID: fix android-specific bug in foobar.c"
+
+        This reverts commit a57a7913f53e34c8a8d905444b126b3316146e69.
+
+        Reason for revert: Breaks a lot of internal tests
+
+        Additional modifications: Resolved merge conflicts
+
+        Bug: 135791357
+        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
+        Signed-off-by: Joe Smith <joe.smith@foo.org>
+```

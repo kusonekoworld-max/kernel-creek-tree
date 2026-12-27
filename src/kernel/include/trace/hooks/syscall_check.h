@@ -10,14 +10,9 @@
  * Following tracepoints are not exported in tracefs and provide a
  * mechanism for vendor modules to hook and extend functionality
  */
-
-#ifdef __GENKSYMS__
-#include <linux/fs.h>
-#include <uapi/linux/bpf.h>
-#endif
-
 struct file;
 union bpf_attr;
+struct timespec64;
 
 DECLARE_HOOK(android_vh_check_mmap_file,
 	TP_PROTO(const struct file *file, unsigned long prot,
@@ -31,6 +26,10 @@ DECLARE_HOOK(android_vh_check_file_open,
 DECLARE_HOOK(android_vh_check_bpf_syscall,
 	TP_PROTO(int cmd, const union bpf_attr *attr, unsigned int size),
 	TP_ARGS(cmd, attr, size));
+
+DECLARE_HOOK(android_vh_check_nanosleep_syscall,
+	TP_PROTO(struct timespec64 *tu),
+	TP_ARGS(tu));
 
 #endif /* _TRACE_HOOK_SYSCALL_CHECK_H */
 /* This part must be outside protection */

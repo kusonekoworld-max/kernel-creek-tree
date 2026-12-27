@@ -573,7 +573,7 @@ stm_assign_first_policy(struct stm_device *stm, struct stm_output *output,
  * @buf:	data payload buffer
  * @count:	data payload size
  */
-ssize_t notrace __nocfi stm_data_write(struct stm_data *data, unsigned int m,
+ssize_t notrace stm_data_write(struct stm_data *data, unsigned int m,
 			       unsigned int c, bool ts_first, const void *buf,
 			       size_t count)
 {
@@ -598,9 +598,9 @@ ssize_t notrace __nocfi stm_data_write(struct stm_data *data, unsigned int m,
 }
 EXPORT_SYMBOL_GPL(stm_data_write);
 
-static ssize_t notrace __nocfi
+static ssize_t notrace
 stm_write(struct stm_device *stm, struct stm_output *output,
-	  unsigned int chan, const char *buf, size_t count)
+	  unsigned int chan, const char *buf, size_t count, struct stm_source_data *source)
 {
 	int err;
 
@@ -608,7 +608,7 @@ stm_write(struct stm_device *stm, struct stm_output *output,
 	if (!stm->pdrv)
 		return -ENODEV;
 
-	err = stm->pdrv->write(stm->data, output, chan, buf, count);
+	err = stm->pdrv->write(stm->data, output, chan, buf, count, source);
 	if (err < 0)
 		return err;
 
@@ -657,7 +657,7 @@ static ssize_t stm_char_write(struct file *file, const char __user *buf,
 
 	pm_runtime_get_sync(&stm->dev);
 
-	count = stm_write(stm, &stmf->output, 0, kbuf, count);
+	count = stm_write(stm, &stmf->output, 0, kbuf, count, NULL);
 
 	pm_runtime_mark_last_busy(&stm->dev);
 	pm_runtime_put_autosuspend(&stm->dev);
@@ -715,7 +715,7 @@ static int stm_char_mmap(struct file *file, struct vm_area_struct *vma)
 	pm_runtime_get_sync(&stm->dev);
 
 	vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
-	vma->vm_flags |= VM_IO | VM_DONTEXPAND | VM_DONTDUMP;
+	vm_flags_set(vma, VM_IO | VM_DONTEXPAND | VM_DONTDUMP);
 	vma->vm_ops = &stm_mmap_vmops;
 	vm_iomap_memory(vma, phys, size);
 
@@ -839,7 +839,6 @@ static const struct file_operations stm_fops = {
 	.mmap		= stm_char_mmap,
 	.unlocked_ioctl	= stm_char_ioctl,
 	.compat_ioctl	= compat_ptr_ioctl,
-	.llseek		= no_llseek,
 };
 
 static void stm_device_release(struct device *dev)
@@ -1125,13 +1124,13 @@ static void stm_source_link_drop(struct stm_source_device *src)
 	int idx, ret;
 
 retry:
-	idx = srcu_read_lock_notrace(&stm_source_srcu);
+	idx = srcu_read_lock(&stm_source_srcu);
 	/*
 	 * The stm device will be valid for the duration of this
 	 * read section, but the link may change before we grab
 	 * the src::link_lock in __stm_source_link_drop().
 	 */
-	stm = srcu_dereference_notrace(src->link, &stm_source_srcu);
+	stm = srcu_dereference(src->link, &stm_source_srcu);
 
 	ret = 0;
 	if (stm) {
@@ -1140,7 +1139,7 @@ retry:
 		mutex_unlock(&stm->link_mutex);
 	}
 
-	srcu_read_unlock_notrace(&stm_source_srcu, idx);
+	srcu_read_unlock(&stm_source_srcu, idx);
 
 	/* if it did change, retry */
 	if (ret == -EAGAIN)
@@ -1155,11 +1154,11 @@ static ssize_t stm_source_link_show(struct device *dev,
 	struct stm_device *stm;
 	int idx, ret;
 
-	idx = srcu_read_lock_notrace(&stm_source_srcu);
-	stm = srcu_dereference_notrace(src->link, &stm_source_srcu);
+	idx = srcu_read_lock(&stm_source_srcu);
+	stm = srcu_dereference(src->link, &stm_source_srcu);
 	ret = sprintf(buf, "%s\n",
 		      stm ? dev_name(&stm->dev) : "<none>");
-	srcu_read_unlock_notrace(&stm_source_srcu, idx);
+	srcu_read_unlock(&stm_source_srcu, idx);
 
 	return ret;
 }
@@ -1172,14 +1171,12 @@ static ssize_t stm_source_link_store(struct device *dev,
 	struct stm_device *link;
 	int err;
 
-	mutex_lock(&src->link_mutex);
 	stm_source_link_drop(src);
 
 	link = stm_find_device(buf);
-	if (!link) {
-		mutex_unlock(&src->link_mutex);
+	if (!link)
 		return -EINVAL;
-	}
+
 	pm_runtime_get(&link->dev);
 
 	err = stm_source_link_add(src, link);
@@ -1188,7 +1185,7 @@ static ssize_t stm_source_link_store(struct device *dev,
 		/* matches the stm_find_device() above */
 		stm_put_device(link);
 	}
-	mutex_unlock(&src->link_mutex);
+
 	return err ? : count;
 }
 
@@ -1254,7 +1251,6 @@ int stm_source_register_device(struct device *parent,
 
 	stm_output_init(&src->output);
 	spin_lock_init(&src->link_lock);
-	mutex_init(&src->link_mutex);
 	INIT_LIST_HEAD(&src->link_entry);
 	src->data = data;
 	data->src = src;
@@ -1284,7 +1280,7 @@ void stm_source_unregister_device(struct stm_source_data *data)
 }
 EXPORT_SYMBOL_GPL(stm_source_unregister_device);
 
-int notrace __nocfi stm_source_write(struct stm_source_data *data,
+int notrace stm_source_write(struct stm_source_data *data,
 			     unsigned int chan,
 			     const char *buf, size_t count)
 {
@@ -1298,15 +1294,15 @@ int notrace __nocfi stm_source_write(struct stm_source_data *data,
 	if (chan >= src->output.nr_chans)
 		return -EINVAL;
 
-	idx = srcu_read_lock_notrace(&stm_source_srcu);
+	idx = srcu_read_lock(&stm_source_srcu);
 
-	stm = srcu_dereference_notrace(src->link, &stm_source_srcu);
+	stm = srcu_dereference(src->link, &stm_source_srcu);
 	if (stm)
-		count = stm_write(stm, &src->output, chan, buf, count);
+		count = stm_write(stm, &src->output, chan, buf, count, data);
 	else
 		count = -ENODEV;
 
-	srcu_read_unlock_notrace(&stm_source_srcu, idx);
+	srcu_read_unlock(&stm_source_srcu, idx);
 
 	return count;
 }

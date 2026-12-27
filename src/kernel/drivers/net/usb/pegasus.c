@@ -370,7 +370,7 @@ static void set_ethernet_addr(pegasus_t *pegasus)
 			goto err;
 	}
 
-	memcpy(pegasus->net->dev_addr, node_id, sizeof(node_id));
+	eth_hw_addr_set(pegasus->net, node_id);
 
 	return;
 err:
@@ -472,7 +472,6 @@ static void read_bulk_callback(struct urb *urb)
 	u8 *buf = urb->transfer_buffer;
 	int rx_status, count = urb->actual_length;
 	int status = urb->status;
-	int rx_offset = 0;
 	__u16 pkt_len;
 
 	if (!pegasus)
@@ -522,7 +521,7 @@ static void read_bulk_callback(struct urb *urb)
 	if (pegasus->chip == 0x8513) {
 		pkt_len = le32_to_cpu(*(__le32 *)urb->transfer_buffer);
 		pkt_len &= 0x0fff;
-		rx_offset = 2;
+		pegasus->rx_skb->data += 2;
 	} else {
 		pkt_len = buf[count - 3] << 8;
 		pkt_len += buf[count - 4];
@@ -531,23 +530,16 @@ static void read_bulk_callback(struct urb *urb)
 	}
 
 	/*
-	 * Drop frames shorter than an Ethernet header, because
-	 * eth_type_trans() reads the header whatever the length, and frames
-	 * longer than what was actually received. Passing either up would
-	 * expose stale buffer contents, and skb_put() could panic on the
-	 * latter. count is at most PEGASUS_MTU.
+	 * If the packet is unreasonably long, quietly drop it rather than
+	 * kernel panicing by calling skb_put.
 	 */
-	if (pkt_len < ETH_HLEN || pkt_len + rx_offset > count) {
-		net->stats.rx_errors++;
-		net->stats.rx_length_errors++;
+	if (pkt_len > PEGASUS_MTU)
 		goto goon;
-	}
 
 	/*
 	 * at this point we are sure pegasus->rx_skb != NULL
 	 * so we go ahead and pass up the packet.
 	 */
-	skb_reserve(pegasus->rx_skb, rx_offset);
 	skb_put(pegasus->rx_skb, pkt_len);
 	pegasus->rx_skb->protocol = eth_type_trans(pegasus->rx_skb, net);
 	netif_rx(pegasus->rx_skb);
@@ -926,7 +918,7 @@ static void pegasus_get_drvinfo(struct net_device *dev,
 {
 	pegasus_t *pegasus = netdev_priv(dev);
 
-	strlcpy(info->driver, driver_name, sizeof(info->driver));
+	strscpy(info->driver, driver_name, sizeof(info->driver));
 	usb_make_path(pegasus->usb, info->bus_info, sizeof(info->bus_info));
 }
 

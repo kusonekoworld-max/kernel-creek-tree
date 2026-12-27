@@ -11,6 +11,7 @@
 #include <linux/stackdepot.h>
 #include <linux/seq_file.h>
 #include <linux/sched/clock.h>
+#include <linux/page_ref.h>
 
 #include "internal.h"
 
@@ -56,9 +57,9 @@ static struct page_pinner_buffer pp_buffer;
 
 static bool page_pinner_enabled;
 DEFINE_STATIC_KEY_FALSE(page_pinner_inited);
+EXPORT_SYMBOL_GPL(page_pinner_inited);
 
 DEFINE_STATIC_KEY_TRUE(failure_tracking);
-EXPORT_SYMBOL_GPL(failure_tracking);
 
 static depot_stack_handle_t failure_handle;
 
@@ -90,10 +91,8 @@ static void init_page_pinner(void)
 
 	pp_buffer.buffer = kvmalloc_array(pp_buf_size, sizeof(*pp_buffer.buffer),
 				GFP_KERNEL);
-	if (!pp_buffer.buffer) {
-		pr_info("page_pinner disabled due to failure of buffer allocation\n");
+	if (!pp_buffer.buffer)
 		return;
-	}
 
 	spin_lock_init(&pp_buffer.lock);
 	pp_buffer.index = 0;
@@ -130,11 +129,13 @@ static noinline depot_stack_handle_t save_stack(gfp_t flags)
 static void capture_page_state(struct page *page,
 			       struct captured_pinner *record)
 {
-	record->flags = page->flags;
-	record->mapping = page_mapping(page);
+	struct folio *folio = page_folio(page);
+
+	record->flags = page->flags.f;
+	record->mapping = folio_mapping(folio);
 	record->pfn = page_to_pfn(page);
 	record->count = page_count(page);
-	record->mapcount = page_mapcount(page);
+	record->mapcount = folio_mapcount(folio);
 }
 
 static void add_record(struct page_pinner_buffer *pp_buf,
@@ -252,11 +253,15 @@ err:
 
 void __page_pinner_failure_detect(struct page *page)
 {
-	struct page_ext *page_ext = page_ext_get(page);
+	struct page_ext *page_ext;
 	struct page_pinner *page_pinner;
 	struct captured_pinner record;
 	u64 now;
 
+	if (!static_branch_unlikely(&failure_tracking))
+		return;
+
+	page_ext = page_ext_get(page);
 	if (unlikely(!page_ext))
 		return;
 
@@ -282,11 +287,15 @@ EXPORT_SYMBOL_GPL(__page_pinner_failure_detect);
 
 void __page_pinner_put_page(struct page *page)
 {
-	struct page_ext *page_ext = page_ext_get(page);
+	struct page_ext *page_ext;
 	struct page_pinner *page_pinner;
 	struct captured_pinner record;
 	u64 now, ts_usec;
 
+	if (!static_branch_unlikely(&failure_tracking))
+		return;
+
+	page_ext = page_ext_get(page);
 	if (unlikely(!page_ext))
 		return;
 

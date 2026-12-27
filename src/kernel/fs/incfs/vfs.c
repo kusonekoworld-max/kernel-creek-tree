@@ -11,6 +11,7 @@
 #include <linux/fs_stack.h>
 #include <linux/fsnotify.h>
 #include <linux/fsverity.h>
+#include <linux/lockdep.h>
 #include <linux/mmap_lock.h>
 #include <linux/namei.h>
 #include <linux/pagemap.h>
@@ -31,13 +32,14 @@
 
 static int incfs_remount_fs(struct super_block *sb, int *flags, char *data);
 
-static int dentry_revalidate(struct dentry *dentry, unsigned int flags);
+static int dentry_revalidate(struct inode *dir, const struct qstr *name,
+		struct dentry *dentry, unsigned int flags);
 static void dentry_release(struct dentry *d);
 
 static int iterate_incfs_dir(struct file *file, struct dir_context *ctx);
 static struct dentry *dir_lookup(struct inode *dir_inode,
 		struct dentry *dentry, unsigned int flags);
-static int dir_mkdir(struct user_namespace *ns, struct inode *dir,
+static struct dentry *dir_mkdir(struct mnt_idmap *idmap, struct inode *dir,
 		     struct dentry *dentry, umode_t mode);
 static int dir_unlink(struct inode *dir, struct dentry *dentry);
 static int dir_link(struct dentry *old_dentry, struct inode *dir,
@@ -49,7 +51,7 @@ static int dir_rename(struct inode *old_dir, struct dentry *old_dentry,
 
 static int file_open(struct inode *inode, struct file *file);
 static int file_release(struct inode *inode, struct file *file);
-static int read_single_page(struct file *f, struct page *page);
+static int read_folio(struct file *f, struct folio *folio);
 static long dispatch_ioctl(struct file *f, unsigned int req, unsigned long arg);
 
 #ifdef CONFIG_COMPAT
@@ -57,34 +59,34 @@ static long incfs_compat_ioctl(struct file *file, unsigned int cmd,
 			 unsigned long arg);
 #endif
 
-static struct inode *alloc_inode(struct super_block *sb);
-static void free_inode(struct inode *inode);
-static void evict_inode(struct inode *inode);
+static struct inode *incfs_alloc_inode(struct super_block *sb);
+static void incfs_free_inode(struct inode *inode);
+static void incfs_evict_inode(struct inode *inode);
 
-static int incfs_setattr(struct user_namespace *ns, struct dentry *dentry,
+static int incfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 			 struct iattr *ia);
-static int incfs_getattr(struct user_namespace *ns, const struct path *path,
+static int incfs_getattr(struct mnt_idmap *idmap, const struct path *path,
 			 struct kstat *stat, u32 request_mask,
 			 unsigned int query_flags);
 static ssize_t incfs_getxattr(struct dentry *d, const char *name,
 			void *value, size_t size);
-static ssize_t incfs_setxattr(struct user_namespace *ns, struct dentry *d,
-			      const char *name, const void *value, size_t size,
+static ssize_t incfs_setxattr(struct mnt_idmap *idmap, struct dentry *d,
+			      const char *name, void *value, size_t size,
 			      int flags);
 static ssize_t incfs_listxattr(struct dentry *d, char *list, size_t size);
 
-static int show_options(struct seq_file *, struct dentry *);
+static int incfs_show_options(struct seq_file *, struct dentry *);
 
 static const struct super_operations incfs_super_ops = {
 	.statfs = simple_statfs,
 	.remount_fs = incfs_remount_fs,
-	.alloc_inode	= alloc_inode,
-	.destroy_inode	= free_inode,
-	.evict_inode = evict_inode,
-	.show_options = show_options
+	.alloc_inode	= incfs_alloc_inode,
+	.destroy_inode	= incfs_free_inode,
+	.evict_inode = incfs_evict_inode,
+	.show_options = incfs_show_options
 };
 
-static int dir_rename_wrap(struct user_namespace *ns, struct inode *old_dir,
+static int dir_rename_wrap(struct mnt_idmap *idmap, struct inode *old_dir,
 			   struct dentry *old_dentry, struct inode *new_dir,
 			   struct dentry *new_dentry, unsigned int flags)
 {
@@ -101,10 +103,11 @@ static const struct inode_operations incfs_dir_inode_ops = {
 	.setattr = incfs_setattr,
 };
 
+WRAP_DIR_ITER(iterate_incfs_dir) // FIXME!
 static const struct file_operations incfs_dir_fops = {
 	.llseek = generic_file_llseek,
 	.read = generic_read_dir,
-	.iterate = iterate_incfs_dir,
+	.iterate_shared	= shared_iterate_incfs_dir,
 	.open = file_open,
 	.release = file_release,
 };
@@ -115,34 +118,13 @@ static const struct dentry_operations incfs_dentry_ops = {
 };
 
 static const struct address_space_operations incfs_address_space_ops = {
-	.readpage = read_single_page,
+	.read_folio = read_folio,
 	/* .readpages = readpages */
 };
 
 static vm_fault_t incfs_fault(struct vm_fault *vmf)
 {
-	struct file *file = vmf->vma->vm_file;
-	struct data_file *df = get_incfs_data_file(file);
-	struct backing_file_context *bfc = df ? df->df_backing_file_context : NULL;
-
-	/*
-	 * This is something of a kludge
-	 * We want to retry if the read from the underlying file is interrupted,
-	 * but not if the read fails because the stored data is corrupt since the
-	 * latter causes an infinite loop.
-	 *
-	 * However, whether we wish to retry must be set before we call
-	 * filemap_fault, *and* there is no way of getting the read error code out
-	 * of filemap_fault.
-	 *
-	 * So unless there is a robust solution to both the above problems, we can
-	 * solve the actual issues we have encoutered by retrying unless there is
-	 * known corruption in the backing file. This does mean that we won't retry
-	 * with a corrupt backing file if a (good) read is interrupted, but we
-	 * don't really handle corruption well anyway at this time.
-	 */
-	if (bfc && bfc->bc_has_bad_block)
-		vmf->flags &= ~FAULT_FLAG_ALLOW_RETRY;
+	vmf->flags &= ~FAULT_FLAG_ALLOW_RETRY;
 	return filemap_fault(vmf);
 }
 
@@ -158,7 +140,7 @@ static int incfs_file_mmap(struct file *file, struct vm_area_struct *vma)
 {
 	struct address_space *mapping = file->f_mapping;
 
-	if (!mapping->a_ops->readpage)
+	if (!mapping->a_ops->read_folio)
 		return -ENOEXEC;
 	file_accessed(file);
 	vma->vm_ops = &incfs_file_vm_ops;
@@ -170,7 +152,7 @@ const struct file_operations incfs_file_ops = {
 	.release = file_release,
 	.read_iter = generic_file_read_iter,
 	.mmap = incfs_file_mmap,
-	.splice_read = generic_file_splice_read,
+	.splice_read = filemap_splice_read,
 	.llseek = generic_file_llseek,
 	.unlocked_ioctl = dispatch_ioctl,
 #ifdef CONFIG_COMPAT
@@ -192,12 +174,12 @@ static int incfs_handler_getxattr(const struct xattr_handler *xh,
 }
 
 static int incfs_handler_setxattr(const struct xattr_handler *xh,
-				  struct user_namespace *ns,
+				  struct mnt_idmap *idmap,
 				  struct dentry *d, struct inode *inode,
 				  const char *name, const void *buffer,
 				  size_t size, int flags)
 {
-	return incfs_setxattr(ns, d, name, buffer, size, flags);
+	return incfs_setxattr(idmap, d, name, (void *)buffer, size, flags);
 }
 
 static const struct xattr_handler incfs_xattr_handler = {
@@ -318,7 +300,7 @@ static u64 read_size_attr(struct dentry *backing_dentry)
 	__le64 attr_value;
 	ssize_t bytes_read;
 
-	bytes_read = vfs_getxattr(&init_user_ns, backing_dentry, INCFS_XATTR_SIZE_NAME,
+	bytes_read = vfs_getxattr(&nop_mnt_idmap, backing_dentry, INCFS_XATTR_SIZE_NAME,
 			(char *)&attr_value, sizeof(attr_value));
 
 	if (bytes_read != sizeof(attr_value))
@@ -330,7 +312,7 @@ static u64 read_size_attr(struct dentry *backing_dentry)
 /* Read verity flag from the attribute. Quicker than reading the header */
 static bool read_verity_attr(struct dentry *backing_dentry)
 {
-	return vfs_getxattr(&init_user_ns, backing_dentry, INCFS_XATTR_VERITY_NAME, NULL, 0)
+	return vfs_getxattr(&nop_mnt_idmap, backing_dentry, INCFS_XATTR_VERITY_NAME, NULL, 0)
 		>= 0;
 }
 
@@ -347,6 +329,28 @@ static int inode_test(struct inode *inode, void *opaque)
 		inode->i_ino == search->ino;
 }
 
+#ifdef CONFIG_LOCKDEP
+#define INCFS_MAX_NESTING FILESYSTEM_MAX_STACK_DEPTH
+
+static inline void incfs_lockdep_annotate_inode_mutex_key(struct inode *inode)
+{
+	static struct lock_class_key incfs_i_mutex_key[INCFS_MAX_NESTING];
+	static struct lock_class_key incfs_i_mutex_dir_key[INCFS_MAX_NESTING];
+
+	int depth = inode->i_sb->s_stack_depth - 1;
+
+	if (WARN_ON_ONCE(depth < 0 || depth >= INCFS_MAX_NESTING))
+		depth = 0;
+
+	if (S_ISDIR(inode->i_mode))
+		lockdep_set_class(&inode->i_rwsem, &incfs_i_mutex_dir_key[depth]);
+	else
+		lockdep_set_class(&inode->i_rwsem, &incfs_i_mutex_key[depth]);
+}
+#else
+static inline void incfs_lockdep_annotate_inode_mutex_key(struct inode *inode) {}
+#endif
+
 static int inode_set(struct inode *inode, void *opaque)
 {
 	struct inode_search *search = opaque;
@@ -355,6 +359,7 @@ static int inode_set(struct inode *inode, void *opaque)
 	struct inode *backing_inode = d_inode(backing_dentry);
 
 	fsstack_copy_attr_all(inode, backing_inode);
+	incfs_lockdep_annotate_inode_mutex_key(inode);
 	if (S_ISREG(inode->i_mode)) {
 		u64 size = search->size;
 
@@ -380,9 +385,9 @@ static int inode_set(struct inode *inode, void *opaque)
 	ihold(backing_inode);
 	node->n_backing_inode = backing_inode;
 	node->n_mount_info = get_mount_info(inode->i_sb);
-	inode->i_ctime = backing_inode->i_ctime;
-	inode->i_mtime = backing_inode->i_mtime;
-	inode->i_atime = backing_inode->i_atime;
+	inode_set_ctime_to_ts(inode, inode_get_ctime(backing_inode));
+	inode_set_mtime_to_ts(inode, inode_get_mtime(backing_inode));
+	inode_set_atime_to_ts(inode, inode_get_atime(backing_inode));
 	inode->i_ino = backing_inode->i_ino;
 	if (backing_inode->i_ino < INCFS_START_INO_RANGE) {
 		pr_warn("incfs: ino conflict with backing FS %ld\n",
@@ -472,7 +477,6 @@ static struct dentry *open_or_create_special_dir(struct dentry *backing_dir,
 {
 	struct dentry *index_dentry;
 	struct inode *backing_inode = d_inode(backing_dir);
-	int err = 0;
 
 	index_dentry = incfs_lookup_dentry(backing_dir, name);
 	if (!index_dentry) {
@@ -487,12 +491,12 @@ static struct dentry *open_or_create_special_dir(struct dentry *backing_dir,
 
 	/* Index needs to be created. */
 	inode_lock_nested(backing_inode, I_MUTEX_PARENT);
-	err = vfs_mkdir(&init_user_ns, backing_inode, index_dentry, 0777);
+	index_dentry = vfs_mkdir(&nop_mnt_idmap, backing_inode, index_dentry, 0777);
 	inode_unlock(backing_inode);
 
-	if (err) {
+	if (IS_ERR(index_dentry)) {
 		dput(index_dentry);
-		return ERR_PTR(err);
+		return ERR_CAST(index_dentry);
 	}
 
 	if (!d_really_is_positive(index_dentry) ||
@@ -559,17 +563,20 @@ static int usleep_interruptible(u32 us)
 		return msleep_interruptible(us / 1000);
 }
 
-static int read_single_page(struct file *f, struct page *page)
+static int read_folio(struct file *f, struct folio *folio)
 {
+	struct page *page = &folio->page;
 	loff_t offset = 0;
 	loff_t size = 0;
-	ssize_t bytes_to_read = 0;
-	ssize_t read_result = 0;
+	ssize_t total_read = 0;
 	struct data_file *df = get_incfs_data_file(f);
 	int result = 0;
 	void *page_start;
 	int block_index;
 	unsigned int delayed_min_us = 0;
+	struct mem_range tmp = {
+		.len = 2 * INCFS_DATA_FILE_BLOCK_SIZE
+	};
 
 	if (!df) {
 		SetPageError(page);
@@ -583,39 +590,39 @@ static int read_single_page(struct file *f, struct page *page)
 		INCFS_DATA_FILE_BLOCK_SIZE;
 	size = df->df_size;
 
-	if (offset < size) {
-		struct mem_range tmp = {
-			.len = 2 * INCFS_DATA_FILE_BLOCK_SIZE
-		};
-		tmp.data = (u8 *)__get_free_pages(GFP_NOFS, get_order(tmp.len));
-		if (!tmp.data) {
-			read_result = -ENOMEM;
-			goto err;
-		}
-		bytes_to_read = min_t(loff_t, size - offset, PAGE_SIZE);
-
-		read_result = read_single_page_timeouts(df, f, block_index,
-					range(page_start, bytes_to_read), tmp,
-					&delayed_min_us);
-
-		free_pages((unsigned long)tmp.data, get_order(tmp.len));
-	} else {
-		bytes_to_read = 0;
-		read_result = 0;
+	tmp.data = kzalloc(tmp.len, GFP_NOFS);
+	if (!tmp.data) {
+		result = -ENOMEM;
+		goto err;
 	}
 
+	while (offset + total_read < size) {
+		ssize_t bytes_to_read = min_t(loff_t,
+					      size - offset - total_read,
+					      INCFS_DATA_FILE_BLOCK_SIZE);
+
+		result = read_single_page_timeouts(df, f, block_index,
+				range(page_start + total_read, bytes_to_read),
+				tmp, &delayed_min_us);
+		if (result < 0)
+			break;
+
+		total_read += result;
+		block_index++;
+
+		if (result < INCFS_DATA_FILE_BLOCK_SIZE)
+			break;
+		if (total_read == PAGE_SIZE)
+			break;
+	}
+	kfree(tmp.data);
 err:
-	if (read_result < 0)
-		result = read_result;
-	else if (read_result < PAGE_SIZE)
-		zero_user(page, read_result, PAGE_SIZE - read_result);
-
-	if (result == -EBADMSG) {
-		struct backing_file_context *bfc = df ? df->df_backing_file_context : NULL;
-
-		if (bfc)
-			bfc->bc_has_bad_block = 1;
-	}
+	if (result < 0)
+		total_read = 0;
+	else
+		result = 0;
+	if (total_read < PAGE_SIZE)
+		memzero_page(page, total_read, PAGE_SIZE - total_read);
 
 	if (result == 0)
 		SetPageUptodate(page);
@@ -637,7 +644,7 @@ int incfs_link(struct dentry *what, struct dentry *where)
 	int error = 0;
 
 	inode_lock_nested(pinode, I_MUTEX_PARENT);
-	error = vfs_link(what, &init_user_ns, pinode, where, NULL);
+	error = vfs_link(what, &nop_mnt_idmap, pinode, where, NULL);
 	inode_unlock(pinode);
 
 	dput(parent_dentry);
@@ -651,7 +658,7 @@ int incfs_unlink(struct dentry *dentry)
 	int error = 0;
 
 	inode_lock_nested(pinode, I_MUTEX_PARENT);
-	error = vfs_unlink(&init_user_ns, pinode, dentry, NULL);
+	error = vfs_unlink(&nop_mnt_idmap, pinode, dentry, NULL);
 	inode_unlock(pinode);
 
 	dput(parent_dentry);
@@ -665,7 +672,7 @@ static int incfs_rmdir(struct dentry *dentry)
 	int error = 0;
 
 	inode_lock_nested(pinode, I_MUTEX_PARENT);
-	error = vfs_rmdir(&init_user_ns, pinode, dentry);
+	error = vfs_rmdir(&nop_mnt_idmap, pinode, dentry);
 	inode_unlock(pinode);
 
 	dput(parent_dentry);
@@ -687,8 +694,7 @@ static void notify_unlink(struct dentry *dentry, const char *file_id_str,
 	if (take_lock)
 		dir = incfs_lookup_dentry(root, special_directory);
 	else
-		dir = lookup_one_len(special_directory, root,
-				     strlen(special_directory));
+		dir = lookup_noperm(&QSTR(special_directory), root);
 
 	if (IS_ERR(dir)) {
 		error = PTR_ERR(dir);
@@ -799,8 +805,7 @@ static long ioctl_fill_blocks(struct file *f, void __user *arg)
 		return -EFAULT;
 
 	usr_fill_block_array = u64_to_user_ptr(fill_blocks.fill_blocks);
-	data_buf = (u8 *)__get_free_pages(GFP_NOFS | __GFP_COMP,
-					  get_order(data_buf_size));
+	data_buf = (u8 *)kzalloc(data_buf_size, GFP_NOFS);
 	if (!data_buf)
 		return -ENOMEM;
 
@@ -835,8 +840,7 @@ static long ioctl_fill_blocks(struct file *f, void __user *arg)
 			break;
 	}
 
-	if (data_buf)
-		free_pages((unsigned long)data_buf, get_order(data_buf_size));
+	kfree(data_buf);
 
 	if (complete)
 		handle_file_completed(f, df);
@@ -1083,7 +1087,7 @@ out:
 	return ERR_PTR(err);
 }
 
-static int dir_mkdir(struct user_namespace *ns, struct inode *dir, struct dentry *dentry, umode_t mode)
+static struct dentry *dir_mkdir(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentry, umode_t mode)
 {
 	struct mount_info *mi = get_mount_info(dir->i_sb);
 	struct inode_info *dir_node = get_incfs_node(dir);
@@ -1093,11 +1097,11 @@ static int dir_mkdir(struct user_namespace *ns, struct inode *dir, struct dentry
 
 
 	if (!mi || !dir_node || !dir_node->n_backing_inode)
-		return -EBADF;
+		return ERR_PTR(-EBADF);
 
 	err = mutex_lock_interruptible(&mi->mi_dir_struct_mutex);
 	if (err)
-		return err;
+		return ERR_PTR(err);
 
 	get_incfs_backing_path(dentry, &backing_path);
 	backing_dentry = backing_path.dentry;
@@ -1119,9 +1123,9 @@ static int dir_mkdir(struct user_namespace *ns, struct inode *dir, struct dentry
 		goto out;
 	}
 	inode_lock_nested(dir_node->n_backing_inode, I_MUTEX_PARENT);
-	err = vfs_mkdir(ns, dir_node->n_backing_inode, backing_dentry, mode | 0222);
+	backing_dentry = vfs_mkdir(idmap, dir_node->n_backing_inode, backing_dentry, mode | 0222);
 	inode_unlock(dir_node->n_backing_inode);
-	if (!err) {
+	if (!IS_ERR(backing_dentry)) {
 		struct inode *inode = NULL;
 
 		if (d_really_is_negative(backing_dentry) ||
@@ -1147,7 +1151,7 @@ path_err:
 	mutex_unlock(&mi->mi_dir_struct_mutex);
 	if (err)
 		pr_debug("incfs: %s err:%d\n", __func__, err);
-	return err;
+	return ERR_PTR(err);
 }
 
 /*
@@ -1169,7 +1173,7 @@ static int file_delete(struct mount_info *mi, struct dentry *dentry,
 	if (nlink > 3)
 		goto just_unlink;
 
-	uuid_size = vfs_getxattr(&init_user_ns, backing_dentry, INCFS_XATTR_ID_NAME,
+	uuid_size = vfs_getxattr(&nop_mnt_idmap, backing_dentry, INCFS_XATTR_ID_NAME,
 			file_id_str, 2 * sizeof(incfs_uuid_t));
 	if (uuid_size < 0) {
 		error = uuid_size;
@@ -1436,13 +1440,12 @@ static int dir_rename(struct inode *old_dir, struct dentry *old_dentry,
 		goto unlock_out;
 	}
 
-	rd.old_dir	= d_inode(backing_old_dir_dentry);
+	rd.old_parent	= backing_old_dir_dentry;
 	rd.old_dentry	= backing_old_dentry;
-	rd.new_dir	= d_inode(backing_new_dir_dentry);
+	rd.new_parent	= backing_new_dir_dentry;
 	rd.new_dentry	= backing_new_dentry;
 	rd.flags	= flags;
-	rd.old_mnt_userns = &init_user_ns;
-	rd.new_mnt_userns = &init_user_ns;
+	rd.mnt_idmap	= &nop_mnt_idmap;
 	rd.delegated_inode = NULL;
 
 	error = vfs_rename(&rd);
@@ -1564,7 +1567,8 @@ static int file_release(struct inode *inode, struct file *file)
 	return 0;
 }
 
-static int dentry_revalidate(struct dentry *d, unsigned int flags)
+static int dentry_revalidate(struct inode *dir, const struct qstr *name,
+			     struct dentry *d, unsigned int flags)
 {
 	struct path backing_path = {};
 	struct inode_info *info = get_incfs_node(d_inode(d));
@@ -1590,8 +1594,16 @@ static int dentry_revalidate(struct dentry *d, unsigned int flags)
 	}
 
 	if (backing_dentry->d_flags & DCACHE_OP_REVALIDATE) {
-		result = backing_dentry->d_op->d_revalidate(backing_dentry,
-				flags);
+		struct inode_info *dir_info = get_incfs_node(dir);
+		struct inode *backing_dir = dir_info ? dir_info->n_backing_inode : NULL;
+		struct name_snapshot n;
+
+		if (!backing_dir)
+			goto out;
+		take_dentry_name_snapshot(&n, backing_dentry);
+		result = backing_dentry->d_op->d_revalidate(backing_dir,
+			&n.name, backing_dentry, flags);
+		release_dentry_name_snapshot(&n);
 	} else
 		result = 1;
 
@@ -1610,7 +1622,7 @@ static void dentry_release(struct dentry *d)
 	d->d_fsdata = NULL;
 }
 
-static struct inode *alloc_inode(struct super_block *sb)
+static struct inode *incfs_alloc_inode(struct super_block *sb)
 {
 	struct inode_info *node = kzalloc(sizeof(*node), GFP_NOFS);
 
@@ -1621,14 +1633,14 @@ static struct inode *alloc_inode(struct super_block *sb)
 	return &node->n_vfs_inode;
 }
 
-static void free_inode(struct inode *inode)
+static void incfs_free_inode(struct inode *inode)
 {
 	struct inode_info *node = get_incfs_node(inode);
 
 	kfree(node);
 }
 
-static void evict_inode(struct inode *inode)
+static void incfs_evict_inode(struct inode *inode)
 {
 	struct inode_info *node = get_incfs_node(inode);
 
@@ -1647,7 +1659,7 @@ static void evict_inode(struct inode *inode)
 	clear_inode(inode);
 }
 
-static int incfs_setattr(struct user_namespace *ns, struct dentry *dentry,
+static int incfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 			 struct iattr *ia)
 {
 	struct dentry_info *di = get_incfs_dentry(dentry);
@@ -1679,7 +1691,7 @@ static int incfs_setattr(struct user_namespace *ns, struct dentry *dentry,
 	}
 
 	inode_lock_nested(d_inode(backing_dentry), I_MUTEX_PARENT);
-	error = notify_change(ns, backing_dentry, ia, NULL);
+	error = notify_change(idmap, backing_dentry, ia, NULL);
 	inode_unlock(d_inode(backing_dentry));
 
 	if (error)
@@ -1688,17 +1700,17 @@ static int incfs_setattr(struct user_namespace *ns, struct dentry *dentry,
 	if (S_ISREG(backing_inode->i_mode))
 		ia->ia_mode &= ~0222;
 
-	return simple_setattr(ns, dentry, ia);
+	return simple_setattr(idmap, dentry, ia);
 }
 
 
-static int incfs_getattr(struct user_namespace *ns, const struct path *path,
+static int incfs_getattr(struct mnt_idmap *idmap, const struct path *path,
 			 struct kstat *stat, u32 request_mask,
 			 unsigned int query_flags)
 {
 	struct inode *inode = d_inode(path->dentry);
 
-	generic_fillattr(ns, inode, stat);
+	generic_fillattr(idmap, request_mask, inode, stat);
 
 	if (inode->i_ino < INCFS_START_INO_RANGE)
 		return 0;
@@ -1738,7 +1750,7 @@ static ssize_t incfs_getxattr(struct dentry *d, const char *name,
 	int i;
 
 	if (di && di->backing_path.dentry)
-		return vfs_getxattr(&init_user_ns, di->backing_path.dentry, name, value, size);
+		return vfs_getxattr(&nop_mnt_idmap, di->backing_path.dentry, name, value, size);
 
 	if (strcmp(name, "security.selinux"))
 		return -ENODATA;
@@ -1762,8 +1774,8 @@ static ssize_t incfs_getxattr(struct dentry *d, const char *name,
 }
 
 
-static ssize_t incfs_setxattr(struct user_namespace *ns, struct dentry *d,
-			      const char *name, const void *value, size_t size,
+static ssize_t incfs_setxattr(struct mnt_idmap *idmap, struct dentry *d,
+			      const char *name, void *value, size_t size,
 			      int flags)
 {
 	struct dentry_info *di = get_incfs_dentry(d);
@@ -1773,7 +1785,7 @@ static ssize_t incfs_setxattr(struct user_namespace *ns, struct dentry *d,
 	int i;
 
 	if (di && di->backing_path.dentry)
-		return vfs_setxattr(ns, di->backing_path.dentry, name, value,
+		return vfs_setxattr(idmap, di->backing_path.dentry, name, value,
 				    size, flags);
 
 	if (strcmp(name, "security.selinux"))
@@ -1828,15 +1840,13 @@ struct dentry *incfs_mount_fs(struct file_system_type *type, int flags,
 		return ERR_CAST(sb);
 
 	sb->s_op = &incfs_super_ops;
-	sb->s_d_op = &incfs_dentry_ops;
+	set_default_d_op(sb, &incfs_dentry_ops);
 	sb->s_flags |= S_NOATIME;
 	sb->s_magic = INCFS_MAGIC_NUMBER;
 	sb->s_time_gran = 1;
 	sb->s_blocksize = INCFS_DATA_FILE_BLOCK_SIZE;
 	sb->s_blocksize_bits = blksize_bits(sb->s_blocksize);
 	sb->s_xattr = incfs_xattr_ops;
-
-	BUILD_BUG_ON(PAGE_SIZE != INCFS_DATA_FILE_BLOCK_SIZE);
 
 	if (!dev_name) {
 		pr_err("incfs: Backing dir is not set, filesystem can't be mounted.\n");
@@ -1988,11 +1998,11 @@ void incfs_kill_sb(struct super_block *sb)
 
 		if (dinode) {
 			if (mi->mi_index_dir && mi->mi_index_free)
-				vfs_rmdir(&init_user_ns, dinode,
+				vfs_rmdir(&nop_mnt_idmap, dinode,
 					  mi->mi_index_dir);
 
 			if (mi->mi_incomplete_dir && mi->mi_incomplete_free)
-				vfs_rmdir(&init_user_ns, dinode,
+				vfs_rmdir(&nop_mnt_idmap, dinode,
 					  mi->mi_incomplete_dir);
 		}
 
@@ -2001,7 +2011,7 @@ void incfs_kill_sb(struct super_block *sb)
 	}
 }
 
-static int show_options(struct seq_file *m, struct dentry *root)
+static int incfs_show_options(struct seq_file *m, struct dentry *root)
 {
 	struct mount_info *mi = get_mount_info(root->d_sb);
 

@@ -59,28 +59,17 @@
 #include <linux/highmem.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
-#include <linux/of_address.h>
 #include <linux/list.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
 #include <linux/slab.h>
-#include <linux/spinlock.h>
 #include <linux/virtio.h>
 #include <linux/virtio_config.h>
 #include <uapi/linux/virtio_mmio.h>
 #include <linux/virtio_ring.h>
 
-#ifdef CONFIG_GH_VIRTIO_DEBUG
-#define CREATE_TRACE_POINTS
-#include <trace/events/gh_virtio_frontend.h>
-#undef CREATE_TRACE_POINTS
-#endif
-
-#ifdef CONFIG_VIRTIO_MMIO_SWIOTLB
-#include <linux/swiotlb.h>
-#include <linux/dma-direct.h>
-#endif
 
 
 /* The alignment to use between consumer and producer parts of vring.
@@ -92,40 +81,13 @@
 #define to_virtio_mmio_device(_plat_dev) \
 	container_of(_plat_dev, struct virtio_mmio_device, vdev)
 
-#ifdef CONFIG_VIRTIO_MMIO_SWIOTLB
-struct virtio_mem_pool {
-	void *virt_base;
-	dma_addr_t dma_base;
-	size_t size;
-	unsigned long *bitmap;
-	spinlock_t lock;
-};
-#endif
-
 struct virtio_mmio_device {
 	struct virtio_device vdev;
 	struct platform_device *pdev;
 
 	void __iomem *base;
 	unsigned long version;
-
-	/* a list of queues so we can dispatch IRQs */
-	spinlock_t lock;
-	struct list_head virtqueues;
-#ifdef CONFIG_VIRTIO_MMIO_SWIOTLB
-	struct virtio_mem_pool *mem_pool;
-#endif
 };
-
-struct virtio_mmio_vq_info {
-	/* the actual virtqueue */
-	struct virtqueue *vq;
-
-	/* the list node for the virtqueues list */
-	struct list_head node;
-};
-
-
 
 /* Configuration interface */
 
@@ -169,8 +131,8 @@ static int vm_finalize_features(struct virtio_device *vdev)
 	return 0;
 }
 
-static void vm_get(struct virtio_device *vdev, unsigned offset,
-		   void *buf, unsigned len)
+static void vm_get(struct virtio_device *vdev, unsigned int offset,
+		   void *buf, unsigned int len)
 {
 	struct virtio_mmio_device *vm_dev = to_virtio_mmio_device(vdev);
 	void __iomem *base = vm_dev->base + VIRTIO_MMIO_CONFIG;
@@ -211,8 +173,8 @@ static void vm_get(struct virtio_device *vdev, unsigned offset,
 	}
 }
 
-static void vm_set(struct virtio_device *vdev, unsigned offset,
-		   const void *buf, unsigned len)
+static void vm_set(struct virtio_device *vdev, unsigned int offset,
+		   const void *buf, unsigned int len)
 {
 	struct virtio_mmio_device *vm_dev = to_virtio_mmio_device(vdev);
 	void __iomem *base = vm_dev->base + VIRTIO_MMIO_CONFIG;
@@ -278,6 +240,11 @@ static void vm_set_status(struct virtio_device *vdev, u8 status)
 	/* We should never be setting status to 0. */
 	BUG_ON(status == 0);
 
+	/*
+	 * Per memory-barriers.txt, wmb() is not needed to guarantee
+	 * that the cache coherent memory writes have completed
+	 * before writing to the MMIO region.
+	 */
 	writel(status, vm_dev->base + VIRTIO_MMIO_STATUS);
 }
 
@@ -298,12 +265,19 @@ static bool vm_notify(struct virtqueue *vq)
 {
 	struct virtio_mmio_device *vm_dev = to_virtio_mmio_device(vq->vdev);
 
-#ifdef CONFIG_GH_VIRTIO_DEBUG
-	trace_virtio_mmio_vm_notify(vq->vdev->index, vq->index);
-#endif
 	/* We write the queue's selector into the notification register to
 	 * signal the other end */
 	writel(vq->index, vm_dev->base + VIRTIO_MMIO_QUEUE_NOTIFY);
+	return true;
+}
+
+static bool vm_notify_with_data(struct virtqueue *vq)
+{
+	struct virtio_mmio_device *vm_dev = to_virtio_mmio_device(vq->vdev);
+	u32 data = vring_notification_data(vq);
+
+	writel(data, vm_dev->base + VIRTIO_MMIO_QUEUE_NOTIFY);
+
 	return true;
 }
 
@@ -311,17 +285,12 @@ static bool vm_notify(struct virtqueue *vq)
 static irqreturn_t vm_interrupt(int irq, void *opaque)
 {
 	struct virtio_mmio_device *vm_dev = opaque;
-	struct virtio_mmio_vq_info *info;
+	struct virtqueue *vq;
 	unsigned long status;
-	unsigned long flags;
 	irqreturn_t ret = IRQ_NONE;
 
 	/* Read and acknowledge interrupts */
 	status = readl(vm_dev->base + VIRTIO_MMIO_INTERRUPT_STATUS);
-#ifdef CONFIG_GH_VIRTIO_DEBUG
-	trace_virtio_mmio_vm_interrupt(vm_dev->vdev.index, status);
-#endif
-
 	writel(status, vm_dev->base + VIRTIO_MMIO_INTERRUPT_ACK);
 
 	if (unlikely(status & VIRTIO_MMIO_INT_CONFIG)) {
@@ -330,10 +299,8 @@ static irqreturn_t vm_interrupt(int irq, void *opaque)
 	}
 
 	if (likely(status & VIRTIO_MMIO_INT_VRING)) {
-		spin_lock_irqsave(&vm_dev->lock, flags);
-		list_for_each_entry(info, &vm_dev->virtqueues, node)
-			ret |= vring_interrupt(irq, info->vq);
-		spin_unlock_irqrestore(&vm_dev->lock, flags);
+		virtio_device_for_each_vq(&vm_dev->vdev, vq)
+			ret |= vring_interrupt(irq, vq);
 	}
 
 	return ret;
@@ -344,13 +311,7 @@ static irqreturn_t vm_interrupt(int irq, void *opaque)
 static void vm_del_vq(struct virtqueue *vq)
 {
 	struct virtio_mmio_device *vm_dev = to_virtio_mmio_device(vq->vdev);
-	struct virtio_mmio_vq_info *info = vq->priv;
-	unsigned long flags;
 	unsigned int index = vq->index;
-
-	spin_lock_irqsave(&vm_dev->lock, flags);
-	list_del(&info->node);
-	spin_unlock_irqrestore(&vm_dev->lock, flags);
 
 	/* Select and deactivate the queue */
 	writel(index, vm_dev->base + VIRTIO_MMIO_QUEUE_SEL);
@@ -362,8 +323,6 @@ static void vm_del_vq(struct virtqueue *vq)
 	}
 
 	vring_del_virtqueue(vq);
-
-	kfree(info);
 }
 
 static void vm_del_vqs(struct virtio_device *vdev)
@@ -377,16 +336,27 @@ static void vm_del_vqs(struct virtio_device *vdev)
 	free_irq(platform_get_irq(vm_dev->pdev, 0), vm_dev);
 }
 
-static struct virtqueue *vm_setup_vq(struct virtio_device *vdev, unsigned index,
+static void vm_synchronize_cbs(struct virtio_device *vdev)
+{
+	struct virtio_mmio_device *vm_dev = to_virtio_mmio_device(vdev);
+
+	synchronize_irq(platform_get_irq(vm_dev->pdev, 0));
+}
+
+static struct virtqueue *vm_setup_vq(struct virtio_device *vdev, unsigned int index,
 				  void (*callback)(struct virtqueue *vq),
 				  const char *name, bool ctx)
 {
 	struct virtio_mmio_device *vm_dev = to_virtio_mmio_device(vdev);
-	struct virtio_mmio_vq_info *info;
+	bool (*notify)(struct virtqueue *vq);
 	struct virtqueue *vq;
-	unsigned long flags;
 	unsigned int num;
 	int err;
+
+	if (__virtio_test_bit(vdev, VIRTIO_F_NOTIFICATION_DATA))
+		notify = vm_notify_with_data;
+	else
+		notify = vm_notify;
 
 	if (!name)
 		return NULL;
@@ -401,13 +371,6 @@ static struct virtqueue *vm_setup_vq(struct virtio_device *vdev, unsigned index,
 		goto error_available;
 	}
 
-	/* Allocate and fill out our active queue description */
-	info = kmalloc(sizeof(*info), GFP_KERNEL);
-	if (!info) {
-		err = -ENOMEM;
-		goto error_kmalloc;
-	}
-
 	num = readl(vm_dev->base + VIRTIO_MMIO_QUEUE_NUM_MAX);
 	if (num == 0) {
 		err = -ENOENT;
@@ -416,11 +379,13 @@ static struct virtqueue *vm_setup_vq(struct virtio_device *vdev, unsigned index,
 
 	/* Create the vring */
 	vq = vring_create_virtqueue(index, num, VIRTIO_MMIO_VRING_ALIGN, vdev,
-				 true, true, ctx, vm_notify, callback, name);
+				 true, true, ctx, notify, callback, name);
 	if (!vq) {
 		err = -ENOMEM;
 		goto error_new_virtqueue;
 	}
+
+	vq->num_max = num;
 
 	/* Activate the queue */
 	writel(virtqueue_get_vring_size(vq), vm_dev->base + VIRTIO_MMIO_QUEUE_NUM);
@@ -463,13 +428,6 @@ static struct virtqueue *vm_setup_vq(struct virtio_device *vdev, unsigned index,
 		writel(1, vm_dev->base + VIRTIO_MMIO_QUEUE_READY);
 	}
 
-	vq->priv = info;
-	info->vq = vq;
-
-	spin_lock_irqsave(&vm_dev->lock, flags);
-	list_add(&info->node, &vm_dev->virtqueues);
-	spin_unlock_irqrestore(&vm_dev->lock, flags);
-
 	return vq;
 
 error_bad_pfn:
@@ -481,17 +439,13 @@ error_new_virtqueue:
 		writel(0, vm_dev->base + VIRTIO_MMIO_QUEUE_READY);
 		WARN_ON(readl(vm_dev->base + VIRTIO_MMIO_QUEUE_READY));
 	}
-	kfree(info);
-error_kmalloc:
 error_available:
 	return ERR_PTR(err);
 }
 
-static int vm_find_vqs(struct virtio_device *vdev, unsigned nvqs,
+static int vm_find_vqs(struct virtio_device *vdev, unsigned int nvqs,
 		       struct virtqueue *vqs[],
-		       vq_callback_t *callbacks[],
-		       const char * const names[],
-		       const bool *ctx,
+		       struct virtqueue_info vqs_info[],
 		       struct irq_affinity *desc)
 {
 	struct virtio_mmio_device *vm_dev = to_virtio_mmio_device(vdev);
@@ -510,13 +464,15 @@ static int vm_find_vqs(struct virtio_device *vdev, unsigned nvqs,
 		enable_irq_wake(irq);
 
 	for (i = 0; i < nvqs; ++i) {
-		if (!names[i]) {
+		struct virtqueue_info *vqi = &vqs_info[i];
+
+		if (!vqi->name) {
 			vqs[i] = NULL;
 			continue;
 		}
 
-		vqs[i] = vm_setup_vq(vdev, queue_idx++, callbacks[i], names[i],
-				     ctx ? ctx[i] : false);
+		vqs[i] = vm_setup_vq(vdev, queue_idx++, vqi->callback,
+				     vqi->name, vqi->ctx);
 		if (IS_ERR(vqs[i])) {
 			vm_del_vqs(vdev);
 			return PTR_ERR(vqs[i]);
@@ -576,6 +532,7 @@ static const struct virtio_config_ops virtio_mmio_config_ops = {
 	.finalize_features = vm_finalize_features,
 	.bus_name	= vm_bus_name,
 	.get_shm_region = vm_get_shm_region,
+	.synchronize_cbs = vm_synchronize_cbs,
 };
 
 #ifdef CONFIG_PM_SLEEP
@@ -597,8 +554,7 @@ static int virtio_mmio_restore(struct device *dev)
 }
 
 static const struct dev_pm_ops virtio_mmio_pm_ops = {
-	.freeze		= virtio_mmio_freeze,
-	.restore	= virtio_mmio_restore,
+	SET_SYSTEM_SLEEP_PM_OPS(virtio_mmio_freeze, virtio_mmio_restore)
 };
 #endif
 
@@ -611,262 +567,8 @@ static void virtio_mmio_release_dev(struct device *_d)
 	kfree(vm_dev);
 }
 
-#ifdef CONFIG_VIRTIO_MMIO_SWIOTLB
-static phys_addr_t virtio_swiotlb_base;
-static phys_addr_t virtio_swiotlb_dma_base;
-static size_t virtio_swiotlb_size;
-
-static int virtio_get_shm(struct device_node *np, phys_addr_t *base,
-		phys_addr_t *dma_base, size_t *size)
-{
-	const __be64 *val;
-	int len;
-	struct device_node *shm_np;
-	struct resource res_mem;
-	int ret;
-
-	shm_np = of_parse_phandle(np, "memory-region", 0);
-	if (!shm_np) {
-		pr_err("%s: Invalid memory-region\n", __func__);
-		return -EINVAL;
-	}
-
-	ret = of_address_to_resource(shm_np, 0, &res_mem);
-	if (ret) {
-		pr_err("%s: of_address_to_resource failed ret %d\n", __func__, ret);
-		return -EINVAL;
-	}
-
-	*base = res_mem.start;
-	*size = resource_size(&res_mem);
-	of_node_put(shm_np);
-
-	if (!*base || !*size) {
-		pr_err("%s: Invalid memory-region base %llx size %d\n", __func__, *base, *size);
-		return -EINVAL;
-	}
-
-	val = of_get_property(np, "dma_base", &len);
-	if (!val || len != 8) {
-		pr_err("%s: Invalid dma_base prop val %llx size %d\n", __func__, val, len);
-		return -EINVAL;
-	}
-	*dma_base = __be64_to_cpup(val);
-
-	pr_debug("%s: shm base %llx size %llx dma_base %llx\n", __func__, *base, *size, *dma_base);
-
-	return 0;
-}
-
-static int __init virtio_swiotlb_init(void)
-{
-	void __iomem *vbase;
-	int ret;
-	unsigned long nslabs;
-	phys_addr_t base;
-	phys_addr_t dma_base;
-	size_t size;
-	struct device_node *np;
-
-	np = of_find_node_by_path("/swiotlb");
-	if (!np)
-		return 0;
-
-	ret = virtio_get_shm(np, &base, &dma_base, &size);
-	of_node_put(np);
-
-	if (ret)
-		return ret;
-
-	nslabs = (size >> IO_TLB_SHIFT);
-	nslabs = ALIGN_DOWN(nslabs, IO_TLB_SEGSIZE);
-
-	if (!nslabs)
-		return -EINVAL;
-
-	vbase = __ioremap(base, size, __pgprot(PROT_NORMAL));
-	if (!vbase)
-		return -EINVAL;
-
-	ret = swiotlb_late_init_with_tblpaddr(vbase, dma_base, nslabs);
-	if (ret) {
-		iounmap(vbase);
-		return ret;
-	}
-
-	virtio_swiotlb_base = base;
-	virtio_swiotlb_dma_base = dma_base;
-	virtio_swiotlb_size = size;
-
-	return 0;
-}
-
-static void *virtio_alloc_coherent(struct device *dev, size_t size,
-		dma_addr_t *dma_handle, gfp_t flags, unsigned long attrs)
-{
-	struct platform_device *pdev =
-				container_of(dev, struct platform_device, dev);
-	struct virtio_mmio_device *vm_dev = platform_get_drvdata(pdev);
-	int pageno;
-	unsigned long irq_flags;
-	int order = get_order(size);
-	void *ret = NULL;
-	struct virtio_mem_pool *mem = vm_dev->mem_pool;
-
-	if (!mem || (size > (mem->size << PAGE_SHIFT)))
-		return NULL;
-
-	spin_lock_irqsave(&mem->lock, irq_flags);
-
-	pageno = bitmap_find_free_region(mem->bitmap, mem->size, order);
-	if (pageno >= 0) {
-		*dma_handle = mem->dma_base + (pageno << PAGE_SHIFT);
-		ret = mem->virt_base + (pageno << PAGE_SHIFT);
-	}
-
-	spin_unlock_irqrestore(&mem->lock, irq_flags);
-
-	return ret;
-}
-
-
-static void virtio_free_coherent(struct device *dev, size_t size, void *vaddr,
-				dma_addr_t dma_handle, unsigned long attrs)
-{
-	struct platform_device *pdev =
-			container_of(dev, struct platform_device, dev);
-	struct virtio_mmio_device *vm_dev = platform_get_drvdata(pdev);
-	int pageno;
-	unsigned long flags;
-	struct virtio_mem_pool *mem = vm_dev->mem_pool;
-
-	if (!mem)
-		return;
-
-	spin_lock_irqsave(&mem->lock, flags);
-	if (vaddr >= mem->virt_base &&
-			vaddr < (mem->virt_base + (mem->size << PAGE_SHIFT))) {
-		pageno = (vaddr - mem->virt_base) >> PAGE_SHIFT;
-		bitmap_release_region(mem->bitmap, pageno, get_order(size));
-	}
-
-	spin_unlock_irqrestore(&mem->lock, flags);
-}
-
-static dma_addr_t virtio_map_page(struct device *dev, struct page *page,
-				unsigned long offset, size_t size,
-				enum dma_data_direction dir,
-				unsigned long attrs)
-{
-	phys_addr_t phys = page_to_phys(page) + offset;
-
-	return swiotlb_map(dev, phys, size, dir, attrs);
-}
-
-static void virtio_unmap_page(struct device *dev, dma_addr_t dev_addr,
-			size_t size, enum dma_data_direction dir,
-			unsigned long attrs)
-{
-	BUG_ON(!is_swiotlb_buffer(dev, dev_addr));
-
-	swiotlb_tbl_unmap_single(dev, dev_addr, size, dir, attrs);
-}
-
-size_t virtio_max_mapping_size(struct device *dev)
-{
-	return SZ_2K;
-}
-
-static const struct dma_map_ops virtio_dma_ops = {
-	.alloc                  = virtio_alloc_coherent,
-	.free                   = virtio_free_coherent,
-	.map_page               = virtio_map_page,
-	.unmap_page             = virtio_unmap_page,
-	.max_mapping_size	= virtio_max_mapping_size,
-};
-
-static inline int
-get_ring_base(struct platform_device *pdev, phys_addr_t *ring_base,
-				phys_addr_t *ring_dma_base, size_t *ring_size)
-{
-	int ret;
-
-	if (!virtio_swiotlb_base)
-		return 0;
-
-	ret = virtio_get_shm(pdev->dev.of_node, ring_base, ring_dma_base, ring_size);
-
-	return ret ? 0 : 1;
-}
-
-static int setup_virtio_dma_ops(struct platform_device *pdev)
-{
-	struct virtio_mmio_device *vm_dev = platform_get_drvdata(pdev);
-	phys_addr_t ring_base, ring_dma_base;
-	size_t ring_size, pages;
-	struct virtio_mem_pool *vmem_pool;
-	unsigned long bitmap_size;
-
-	if (!vm_dev || !get_ring_base(pdev, &ring_base,
-					&ring_dma_base, &ring_size))
-		return 0;
-
-	vmem_pool = devm_kzalloc(&pdev->dev, sizeof(struct virtio_mem_pool),
-				GFP_KERNEL);
-	if (!vmem_pool)
-		return -ENOMEM;
-
-	pages = ring_size >> PAGE_SHIFT;
-	if (!pages) {
-		pr_err("%s: Ring size too small\n", __func__);
-		return -EINVAL;
-	}
-
-	if (ULONG_MAX / sizeof(unsigned long) < BITS_TO_LONGS(pages)) {
-		pr_err("%s: Ring size too large %lu\n", __func__, ring_size);
-		return -EINVAL;
-	}
-
-	bitmap_size = BITS_TO_LONGS(pages) * sizeof(long);
-	vmem_pool->bitmap = devm_kzalloc(&pdev->dev, bitmap_size, GFP_KERNEL);
-	if (!vmem_pool->bitmap)
-		return -ENOMEM;
-
-	/* Note: Mapped as 'normal/cacheable' memory */
-	vmem_pool->virt_base = __ioremap(ring_base, ring_size,
-						__pgprot(PROT_NORMAL));
-	if (!vmem_pool->virt_base) {
-		pr_err("Unable to ioremap %pK size %lx\n",
-					(void *)ring_base, ring_size);
-		return -ENOMEM;
-	}
-	memset(vmem_pool->virt_base, 0, ring_size);
-
-	vmem_pool->dma_base = ring_dma_base;
-	vmem_pool->size = pages;
-	spin_lock_init(&vmem_pool->lock);
-	vm_dev->mem_pool = vmem_pool;
-	set_dma_ops(&pdev->dev, &virtio_dma_ops);
-
-	dev_dbg(&pdev->dev, "virtio_mem_pool: virt_base %llx pages %lx\n",
-					vmem_pool->virt_base, pages);
-	return 0;
-}
-#else	/* CONFIG_VIRTIO_MMIO_SWIOTLB */
-
-static inline int setup_virtio_dma_ops(struct platform_device *pdev)
-{
-	return 0;
-}
-
-static inline int virtio_swiotlb_init(void)
-{
-	return 0;
-}
-
-#endif	/* CONFIG_VIRTIO_MMIO_SWIOTLB */
-
 /* Platform device */
+
 static int virtio_mmio_probe(struct platform_device *pdev)
 {
 	struct virtio_mmio_device *vm_dev;
@@ -881,8 +583,6 @@ static int virtio_mmio_probe(struct platform_device *pdev)
 	vm_dev->vdev.dev.release = virtio_mmio_release_dev;
 	vm_dev->vdev.config = &virtio_mmio_config_ops;
 	vm_dev->pdev = pdev;
-	INIT_LIST_HEAD(&vm_dev->virtqueues);
-	spin_lock_init(&vm_dev->lock);
 
 	vm_dev->base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(vm_dev->base)) {
@@ -939,12 +639,6 @@ static int virtio_mmio_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, vm_dev);
 
-	rc = setup_virtio_dma_ops(pdev);
-	if (rc) {
-		put_device(&vm_dev->vdev.dev);
-		return rc;
-	}
-
 	rc = register_virtio_device(&vm_dev->vdev);
 	if (rc)
 		put_device(&vm_dev->vdev.dev);
@@ -956,12 +650,10 @@ free_vm_dev:
 	return rc;
 }
 
-static int virtio_mmio_remove(struct platform_device *pdev)
+static void virtio_mmio_remove(struct platform_device *pdev)
 {
 	struct virtio_mmio_device *vm_dev = platform_get_drvdata(pdev);
 	unregister_virtio_device(&vm_dev->vdev);
-
-	return 0;
 }
 
 
@@ -983,7 +675,7 @@ static int vm_cmdline_set(const char *device,
 	int err;
 	struct resource resources[2] = {};
 	char *str;
-	long long int base, size;
+	long long base, size;
 	unsigned int irq;
 	int processed, consumed = 0;
 	struct platform_device *pdev;
@@ -1113,21 +805,13 @@ static struct platform_driver virtio_mmio_driver = {
 		.of_match_table	= virtio_mmio_match,
 		.acpi_match_table = ACPI_PTR(virtio_mmio_acpi_match),
 #ifdef CONFIG_PM_SLEEP
-#ifndef CONFIG_VIRTIO_MMIO_SWIOTLB
-		.pm     = &virtio_mmio_pm_ops,
-#endif
+		.pm	= &virtio_mmio_pm_ops,
 #endif
 	},
 };
 
 static int __init virtio_mmio_init(void)
 {
-	int ret;
-
-	ret = virtio_swiotlb_init();
-	if (ret)
-		return ret;
-
 	return platform_driver_register(&virtio_mmio_driver);
 }
 

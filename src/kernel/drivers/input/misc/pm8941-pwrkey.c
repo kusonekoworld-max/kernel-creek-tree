@@ -2,7 +2,6 @@
 /*
  * Copyright (c) 2010-2011, 2020-2021, The Linux Foundation. All rights reserved.
  * Copyright (c) 2014, Sony Mobile Communications Inc.
- * Copyright (c) 2023, Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/delay.h>
@@ -15,11 +14,9 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
-#include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/reboot.h>
 #include <linux/regmap.h>
-#include <linux/suspend.h>
 
 #define PON_REV2			0x01
 
@@ -43,6 +40,7 @@
 #define PON_PS_HOLD_RST_CTL2		0x5b
 #define  PON_PS_HOLD_ENABLE		BIT(7)
 #define  PON_PS_HOLD_TYPE_MASK		0x0f
+#define  PON_PS_HOLD_TYPE_WARM_RESET	1
 #define  PON_PS_HOLD_TYPE_SHUTDOWN	4
 #define  PON_PS_HOLD_TYPE_HARD_RESET	7
 
@@ -51,15 +49,18 @@
 #define  PON_RESIN_PULL_UP		BIT(0)
 
 #define PON_DBC_CTL			0x71
-#define  PON_DBC_DELAY_MASK		0x7
+#define  PON_DBC_DELAY_MASK_GEN1	0x7
+#define  PON_DBC_DELAY_MASK_GEN2	0xf
+#define  PON_DBC_SHIFT_GEN1		6
+#define  PON_DBC_SHIFT_GEN2		14
 
 struct pm8941_data {
 	unsigned int	pull_up_bit;
 	unsigned int	status_bit;
 	bool		supports_ps_hold_poff_config;
 	bool		supports_debounce_config;
-	bool		needs_sw_debounce;
 	bool		has_pon_pbs;
+	bool		wakeup_source_default;
 	const char	*name;
 	const char	*phys;
 };
@@ -78,10 +79,8 @@ struct pm8941_pwrkey {
 
 	u32 code;
 	u32 sw_debounce_time_us;
-	u32 req_delay;
-	ktime_t last_release_time;
+	ktime_t sw_debounce_end_time;
 	bool last_status;
-	bool pull_up;
 	const struct pm8941_data *data;
 };
 
@@ -122,7 +121,10 @@ static int pm8941_reboot_notify(struct notifier_block *nb,
 		break;
 	case SYS_RESTART:
 	default:
-		reset_type = PON_PS_HOLD_TYPE_HARD_RESET;
+		if (reboot_mode == REBOOT_WARM)
+			reset_type = PON_PS_HOLD_TYPE_WARM_RESET;
+		else
+			reset_type = PON_PS_HOLD_TYPE_HARD_RESET;
 		break;
 	}
 
@@ -148,28 +150,26 @@ static irqreturn_t pm8941_pwrkey_irq(int irq, void *_data)
 {
 	struct pm8941_pwrkey *pwrkey = _data;
 	unsigned int sts;
-	int error;
-	u64 elapsed_us;
+	int err;
 
 	if (pwrkey->sw_debounce_time_us) {
-		elapsed_us = ktime_us_delta(ktime_get(),
-					    pwrkey->last_release_time);
-		if (elapsed_us < pwrkey->sw_debounce_time_us) {
-			dev_dbg(pwrkey->dev, "ignoring key event received after %llu us, debounce time=%u us\n",
-				elapsed_us, pwrkey->sw_debounce_time_us);
+		if (ktime_before(ktime_get(), pwrkey->sw_debounce_end_time)) {
+			dev_dbg(pwrkey->dev,
+				"ignoring key event received before debounce end %lld us\n",
+				ktime_to_us(pwrkey->sw_debounce_end_time));
 			return IRQ_HANDLED;
 		}
 	}
 
-	error = regmap_read(pwrkey->regmap,
-			    pwrkey->baseaddr + PON_RT_STS, &sts);
-	if (error)
+	err = regmap_read(pwrkey->regmap, pwrkey->baseaddr + PON_RT_STS, &sts);
+	if (err)
 		return IRQ_HANDLED;
 
 	sts &= pwrkey->data->status_bit;
 
 	if (pwrkey->sw_debounce_time_us && !sts)
-		pwrkey->last_release_time = ktime_get();
+		pwrkey->sw_debounce_end_time = ktime_add_us(ktime_get(),
+						pwrkey->sw_debounce_time_us);
 
 	/*
 	 * Simulate a press event in case a release event occurred without a
@@ -189,11 +189,12 @@ static irqreturn_t pm8941_pwrkey_irq(int irq, void *_data)
 
 static int pm8941_pwrkey_sw_debounce_init(struct pm8941_pwrkey *pwrkey)
 {
-	unsigned int val, addr;
+	unsigned int val, addr, mask;
 	int error;
 
 	if (pwrkey->data->has_pon_pbs && !pwrkey->pon_pbs_baseaddr) {
-		dev_err(pwrkey->dev, "PON_PBS address missing, can't read HW debounce time\n");
+		dev_err(pwrkey->dev,
+			"PON_PBS address missing, can't read HW debounce time\n");
 		return 0;
 	}
 
@@ -206,11 +207,12 @@ static int pm8941_pwrkey_sw_debounce_init(struct pm8941_pwrkey *pwrkey)
 		return error;
 
 	if (pwrkey->subtype >= PON_SUBTYPE_GEN2_PRIMARY)
-		pwrkey->sw_debounce_time_us = 2 * USEC_PER_SEC /
-						(1 << (0xf - (val & 0xf)));
+		mask = 0xf;
 	else
-		pwrkey->sw_debounce_time_us = 2 * USEC_PER_SEC /
-						(1 << (0x7 - (val & 0x7)));
+		mask = 0x7;
+
+	pwrkey->sw_debounce_time_us =
+		2 * USEC_PER_SEC / (1 << (mask - (val & mask)));
 
 	dev_dbg(pwrkey->dev, "SW debounce time = %u us\n",
 		pwrkey->sw_debounce_time_us);
@@ -218,84 +220,9 @@ static int pm8941_pwrkey_sw_debounce_init(struct pm8941_pwrkey *pwrkey)
 	return 0;
 }
 
-static int pm8941_pwrkey_hw_init(struct pm8941_pwrkey *pwrkey)
-{
-	u32 req_delay = 0;
-	int error;
-
-	if (pwrkey->data->supports_debounce_config) {
-		req_delay = (pwrkey->req_delay << 6) / USEC_PER_SEC;
-		req_delay = ilog2(req_delay);
-
-		error = regmap_update_bits(pwrkey->regmap,
-				pwrkey->baseaddr + PON_DBC_CTL,
-				PON_DBC_DELAY_MASK,
-				req_delay);
-		if (error) {
-			dev_err(pwrkey->dev, "failed to set debounce config: %d\n",
-				error);
-			return error;
-		}
-	}
-
-	if (pwrkey->data->pull_up_bit) {
-		error = regmap_update_bits(pwrkey->regmap,
-					pwrkey->baseaddr + PON_PULL_CTL,
-					pwrkey->data->pull_up_bit,
-					pwrkey->pull_up ? pwrkey->data->pull_up_bit :
-						0);
-		if (error) {
-			dev_err(pwrkey->dev, "failed to set pull-up config: %d\n",
-						error);
-			return error;
-		}
-	}
-
-	return 0;
-}
-
-static int pm8941_pwrkey_freeze(struct device *dev)
-{
-	struct pm8941_pwrkey *pwrkey = dev_get_drvdata(dev);
-
-	if (pwrkey->irq > 0) {
-		pr_debug("Disabling and freeing pwrkey interrupts\n");
-		disable_irq(pwrkey->irq);
-		devm_free_irq(dev, pwrkey->irq, pwrkey);
-	}
-
-	return 0;
-}
-
-static int pm8941_pwrkey_restore(struct device *dev)
-{
-	struct pm8941_pwrkey *pwrkey = dev_get_drvdata(dev);
-	int error = 0;
-
-	error = pm8941_pwrkey_hw_init(pwrkey);
-	if (error) {
-		dev_err(dev, "Failed to initialize H/W error :%d\n", error);
-		return error;
-	}
-
-	error = devm_request_threaded_irq(dev, pwrkey->irq,
-				NULL, pm8941_pwrkey_irq,
-				IRQF_ONESHOT,
-				pwrkey->data->name, pwrkey);
-	if (error) {
-		dev_err(dev, "failed requesting IRQ: %d\n", error);
-		return error;
-	}
-
-	return 0;
-}
-
 static int pm8941_pwrkey_suspend(struct device *dev)
 {
 	struct pm8941_pwrkey *pwrkey = dev_get_drvdata(dev);
-
-	if (pm_suspend_via_firmware())
-		return pm8941_pwrkey_freeze(dev);
 
 	if (device_may_wakeup(dev))
 		enable_irq_wake(pwrkey->irq);
@@ -307,30 +234,23 @@ static int pm8941_pwrkey_resume(struct device *dev)
 {
 	struct pm8941_pwrkey *pwrkey = dev_get_drvdata(dev);
 
-	if (pm_suspend_via_firmware())
-		return pm8941_pwrkey_restore(dev);
-
 	if (device_may_wakeup(dev))
 		disable_irq_wake(pwrkey->irq);
 
 	return 0;
 }
 
-static const struct dev_pm_ops pm8941_pwr_key_pm_ops = {
-	.freeze = pm8941_pwrkey_freeze,
-	.restore = pm8941_pwrkey_restore,
-	.suspend = pm8941_pwrkey_suspend,
-	.resume = pm8941_pwrkey_resume,
-};
+static DEFINE_SIMPLE_DEV_PM_OPS(pm8941_pwr_key_pm_ops,
+				pm8941_pwrkey_suspend, pm8941_pwrkey_resume);
 
 static int pm8941_pwrkey_probe(struct platform_device *pdev)
 {
 	struct pm8941_pwrkey *pwrkey;
-	bool pull_up;
+	bool pull_up, wakeup;
 	struct device *parent;
 	struct device_node *regmap_node;
 	const __be32 *addr;
-	u32 req_delay;
+	u32 req_delay, mask, delay_shift;
 	int error;
 
 	if (of_property_read_u32(pdev->dev.of_node, "debounce", &req_delay))
@@ -349,10 +269,6 @@ static int pm8941_pwrkey_probe(struct platform_device *pdev)
 
 	pwrkey->dev = &pdev->dev;
 	pwrkey->data = of_device_get_match_data(&pdev->dev);
-	if (!pwrkey->data) {
-		dev_err(&pdev->dev, "match data not found\n");
-		return -ENODEV;
-	}
 
 	parent = pdev->dev.parent;
 	regmap_node = pdev->dev.of_node;
@@ -371,21 +287,18 @@ static int pm8941_pwrkey_probe(struct platform_device *pdev)
 		}
 	}
 
-	pwrkey->req_delay = req_delay;
-	pwrkey->pull_up = pull_up;
-
 	addr = of_get_address(regmap_node, 0, NULL, NULL);
 	if (!addr) {
 		dev_err(&pdev->dev, "reg property missing\n");
 		return -EINVAL;
 	}
-	pwrkey->baseaddr = be32_to_cpu(*addr);
+	pwrkey->baseaddr = be32_to_cpup(addr);
 
 	if (pwrkey->data->has_pon_pbs) {
 		/* PON_PBS base address is optional */
 		addr = of_get_address(regmap_node, 1, NULL, NULL);
 		if (addr)
-			pwrkey->pon_pbs_baseaddr = be32_to_cpu(*addr);
+			pwrkey->pon_pbs_baseaddr = be32_to_cpup(addr);
 	}
 
 	pwrkey->irq = platform_get_irq(pdev, 0);
@@ -425,16 +338,43 @@ static int pm8941_pwrkey_probe(struct platform_device *pdev)
 	pwrkey->input->name = pwrkey->data->name;
 	pwrkey->input->phys = pwrkey->data->phys;
 
-	error = pm8941_pwrkey_hw_init(pwrkey);
-	if (error) {
-		dev_err(&pdev->dev, "Failed to initialize H/W : %d\n", error);
-		return error;
+	if (pwrkey->data->supports_debounce_config) {
+		if (pwrkey->subtype >= PON_SUBTYPE_GEN2_PRIMARY) {
+			mask = PON_DBC_DELAY_MASK_GEN2;
+			delay_shift = PON_DBC_SHIFT_GEN2;
+		} else {
+			mask = PON_DBC_DELAY_MASK_GEN1;
+			delay_shift = PON_DBC_SHIFT_GEN1;
+		}
+
+		req_delay = (req_delay << delay_shift) / USEC_PER_SEC;
+		req_delay = ilog2(req_delay);
+
+		error = regmap_update_bits(pwrkey->regmap,
+					   pwrkey->baseaddr + PON_DBC_CTL,
+					   mask,
+					   req_delay);
+		if (error) {
+			dev_err(&pdev->dev, "failed to set debounce: %d\n",
+				error);
+			return error;
+		}
 	}
 
-	if (pwrkey->data->needs_sw_debounce) {
-		error = pm8941_pwrkey_sw_debounce_init(pwrkey);
-		if (error)
+	error = pm8941_pwrkey_sw_debounce_init(pwrkey);
+	if (error)
+		return error;
+
+	if (pwrkey->data->pull_up_bit) {
+		error = regmap_update_bits(pwrkey->regmap,
+					   pwrkey->baseaddr + PON_PULL_CTL,
+					   pwrkey->data->pull_up_bit,
+					   pull_up ? pwrkey->data->pull_up_bit :
+						     0);
+		if (error) {
+			dev_err(&pdev->dev, "failed to set pull: %d\n", error);
 			return error;
+		}
 	}
 
 	error = devm_request_threaded_irq(&pdev->dev, pwrkey->irq,
@@ -463,20 +403,21 @@ static int pm8941_pwrkey_probe(struct platform_device *pdev)
 		}
 	}
 
+	wakeup = pwrkey->data->wakeup_source_default ||
+		of_property_read_bool(pdev->dev.of_node, "wakeup-source");
+
 	platform_set_drvdata(pdev, pwrkey);
-	device_init_wakeup(&pdev->dev, 1);
+	device_init_wakeup(&pdev->dev, wakeup);
 
 	return 0;
 }
 
-static int pm8941_pwrkey_remove(struct platform_device *pdev)
+static void pm8941_pwrkey_remove(struct platform_device *pdev)
 {
 	struct pm8941_pwrkey *pwrkey = platform_get_drvdata(pdev);
 
 	if (pwrkey->data->supports_ps_hold_poff_config)
 		unregister_reboot_notifier(&pwrkey->reboot_notifier);
-
-	return 0;
 }
 
 static const struct pm8941_data pwrkey_data = {
@@ -486,8 +427,8 @@ static const struct pm8941_data pwrkey_data = {
 	.phys = "pm8941_pwrkey/input0",
 	.supports_ps_hold_poff_config = true,
 	.supports_debounce_config = true,
-	.needs_sw_debounce = true,
 	.has_pon_pbs = false,
+	.wakeup_source_default = true,
 };
 
 static const struct pm8941_data resin_data = {
@@ -497,8 +438,8 @@ static const struct pm8941_data resin_data = {
 	.phys = "pm8941_resin/input0",
 	.supports_ps_hold_poff_config = true,
 	.supports_debounce_config = true,
-	.needs_sw_debounce = true,
 	.has_pon_pbs = false,
+	.wakeup_source_default = false,
 };
 
 static const struct pm8941_data pon_gen3_pwrkey_data = {
@@ -507,8 +448,8 @@ static const struct pm8941_data pon_gen3_pwrkey_data = {
 	.phys = "pmic_pwrkey/input0",
 	.supports_ps_hold_poff_config = false,
 	.supports_debounce_config = false,
-	.needs_sw_debounce = true,
 	.has_pon_pbs = true,
+	.wakeup_source_default = true,
 };
 
 static const struct pm8941_data pon_gen3_resin_data = {
@@ -517,8 +458,8 @@ static const struct pm8941_data pon_gen3_resin_data = {
 	.phys = "pmic_resin/input0",
 	.supports_ps_hold_poff_config = false,
 	.supports_debounce_config = false,
-	.needs_sw_debounce = true,
 	.has_pon_pbs = true,
+	.wakeup_source_default = false,
 };
 
 static const struct of_device_id pm8941_pwr_key_id_table[] = {
@@ -535,7 +476,7 @@ static struct platform_driver pm8941_pwrkey_driver = {
 	.remove = pm8941_pwrkey_remove,
 	.driver = {
 		.name = "pm8941-pwrkey",
-		.pm = &pm8941_pwr_key_pm_ops,
+		.pm = pm_sleep_ptr(&pm8941_pwr_key_pm_ops),
 		.of_match_table = of_match_ptr(pm8941_pwr_key_id_table),
 	},
 };

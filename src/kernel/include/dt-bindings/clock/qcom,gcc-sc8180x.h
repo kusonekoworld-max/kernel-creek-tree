@@ -2,7 +2,6 @@
 /*
  * Copyright (c) 2018-2019, The Linux Foundation. All rights reserved.
  * Copyright (c) 2021, Linaro Ltd.
- * Copyright (c) 2022, Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #ifndef _DT_BINDINGS_CLK_QCOM_GCC_SC8180X_H
@@ -247,21 +246,19 @@
 #define GCC_PCIE_3_CLKREF_CLK					236
 #define GCC_USB3_PRIM_CLKREF_CLK				237
 #define GCC_USB3_SEC_CLKREF_CLK					238
-#define GPLL9							239
-#define GCC_AGGRE_UFS_CARD_2_AXI_CLK				240
-#define GCC_CAMERA_AHB_CLK					241
-#define GCC_CAMERA_XO_CLK					242
-#define GCC_CPUSS_DVM_BUS_CLK					243
-#define GCC_CPUSS_GNOC_CLK					244
-#define GCC_DISP_AHB_CLK					245
-#define GCC_DISP_XO_CLK						246
-#define GCC_GPU_CFG_AHB_CLK					247
-#define GCC_GPU_IREF_CLK					248
+#define GCC_UFS_MEM_CLKREF_EN					239
+#define GCC_UFS_CARD_CLKREF_EN					240
+#define GPLL9							241
+#define GCC_CAMERA_AHB_CLK					242
+#define GCC_CAMERA_XO_CLK					243
+#define GCC_CPUSS_DVM_BUS_CLK					244
+#define GCC_CPUSS_GNOC_CLK					245
+#define GCC_DISP_AHB_CLK					246
+#define GCC_DISP_XO_CLK						247
+#define GCC_GPU_CFG_AHB_CLK					248
 #define GCC_NPU_CFG_AHB_CLK					249
-#define GCC_UFS_CARD_CLKREF_CLK					250
-#define GCC_VIDEO_AHB_CLK					251
-#define GCC_VIDEO_XO_CLK					252
-#define GCC_UFS_MEM_CLKREF_CLK					254
+#define GCC_VIDEO_AHB_CLK					250
+#define GCC_VIDEO_XO_CLK					251
 
 #define GCC_EMAC_BCR						0
 #define GCC_GPU_BCR						1
@@ -325,5 +322,10 @@
 #define USB30_MP_GDSC						8
 #define USB30_PRIM_GDSC						9
 #define USB30_SEC_GDSC						10
+#define HLOS1_VOTE_MMNOC_MMU_TBU_HF0_GDSC		11
+#define HLOS1_VOTE_MMNOC_MMU_TBU_HF1_GDSC		12
+#define HLOS1_VOTE_MMNOC_MMU_TBU_SF_GDSC		13
+#define HLOS1_VOTE_TURING_MMU_TBU0_GDSC			14
+#define HLOS1_VOTE_TURING_MMU_TBU1_GDSC			15
 
 #endif

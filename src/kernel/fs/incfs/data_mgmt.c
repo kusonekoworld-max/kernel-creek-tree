@@ -207,7 +207,7 @@ struct dentry *incfs_lookup_dentry(struct dentry *parent, const char *name)
 
 	inode = d_inode(parent);
 	inode_lock_nested(inode, I_MUTEX_PARENT);
-	result = lookup_one_len(name, parent, strlen(name));
+	result = lookup_noperm(&QSTR(name), parent);
 	inode_unlock(inode);
 
 	if (IS_ERR(result))
@@ -236,7 +236,7 @@ static struct data_file *handle_mapped_file(struct mount_info *mi,
 	if (!index_file_dentry)
 		return ERR_PTR(-ENOENT);
 	if (IS_ERR(index_file_dentry))
-		return (struct data_file *)index_file_dentry;
+		return ERR_CAST(index_file_dentry);
 	if (!d_really_is_positive(index_file_dentry)) {
 		result = ERR_PTR(-ENOENT);
 		goto out;
@@ -253,7 +253,7 @@ static struct data_file *handle_mapped_file(struct mount_info *mi,
 	revert_creds(old_cred);
 
 	if (IS_ERR(bf)) {
-		result = (struct data_file *)bf;
+		result = ERR_CAST(bf);
 		goto out;
 	}
 
@@ -432,7 +432,7 @@ static ssize_t zstd_decompress_safe(struct mount_info *mi,
 		return result;
 
 	if (!mi->mi_zstd_stream) {
-		unsigned int workspace_size = ZSTD_DStreamWorkspaceBound(
+		unsigned int workspace_size = zstd_dstream_workspace_bound(
 						INCFS_DATA_FILE_BLOCK_SIZE);
 		void *workspace = kvmalloc(workspace_size, GFP_NOFS);
 		ZSTD_DStream *stream;
@@ -442,7 +442,7 @@ static ssize_t zstd_decompress_safe(struct mount_info *mi,
 			goto out;
 		}
 
-		stream = ZSTD_initDStream(INCFS_DATA_FILE_BLOCK_SIZE, workspace,
+		stream = zstd_init_dstream(INCFS_DATA_FILE_BLOCK_SIZE, workspace,
 				  workspace_size);
 		if (!stream) {
 			kvfree(workspace);
@@ -454,7 +454,7 @@ static ssize_t zstd_decompress_safe(struct mount_info *mi,
 		mi->mi_zstd_stream = stream;
 	}
 
-	result = ZSTD_decompressStream(mi->mi_zstd_stream, &outbuf, &inbuf) ?
+	result = zstd_decompress_stream(mi->mi_zstd_stream, &outbuf, &inbuf) ?
 		-EBADMSG : outbuf.pos;
 
 	mod_delayed_work(system_wq, &mi->mi_zstd_cleanup_work,
@@ -712,6 +712,7 @@ static int validate_hash_tree(struct backing_file_context *bfc, struct file *f,
 			hash_block_offset[lvl] / INCFS_DATA_FILE_BLOCK_SIZE;
 		struct page *page = find_get_page_flags(
 			f->f_inode->i_mapping, hash_page, FGP_ACCESSED);
+		struct folio *folio;
 
 		if (page && PageChecked(page)) {
 			u8 *addr = kmap_atomic(page);
@@ -733,9 +734,9 @@ static int validate_hash_tree(struct backing_file_context *bfc, struct file *f,
 			return res;
 		if (res != INCFS_DATA_FILE_BLOCK_SIZE)
 			return -EIO;
-		res = incfs_calc_digest(tree->alg,
-					range(buf, INCFS_DATA_FILE_BLOCK_SIZE),
-					range(calculated_digest, digest_size));
+		res = incfs_hash_block(tree->alg,
+				       range(buf, INCFS_DATA_FILE_BLOCK_SIZE),
+				       range(calculated_digest, digest_size));
 		if (res)
 			return res;
 
@@ -759,21 +760,21 @@ static int validate_hash_tree(struct backing_file_context *bfc, struct file *f,
 		memcpy(stored_digest, buf + hash_offset_in_block[lvl],
 		       digest_size);
 
-		page = grab_cache_page(f->f_inode->i_mapping, hash_page);
-		if (page) {
-			u8 *addr = kmap_atomic(page);
+		folio = filemap_grab_folio(f->f_inode->i_mapping, hash_page);
+		if (!IS_ERR(folio)) {
+			u8 *addr = kmap_local_folio(folio, 0);
 
 			memcpy(addr, buf, INCFS_DATA_FILE_BLOCK_SIZE);
-			kunmap_atomic(addr);
-			SetPageChecked(page);
-			SetPageUptodate(page);
-			unlock_page(page);
-			put_page(page);
+			kunmap_local(addr);
+			folio_set_checked(folio);
+			folio_mark_uptodate(folio);
+			folio_unlock(folio);
+			folio_put(folio);
 		}
 	}
 
-	res = incfs_calc_digest(tree->alg, data,
-				range(calculated_digest, digest_size));
+	res = incfs_hash_block(tree->alg, data,
+			       range(calculated_digest, digest_size));
 	if (res)
 		return res;
 

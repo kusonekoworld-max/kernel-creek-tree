@@ -1,18 +1,26 @@
 # SPDX-License-Identifier: GPL-2.0
 menu "Android"
 
-config ANDROID
-	bool "Android Drivers"
-	help
-	  Enable support for various drivers needed on the Android platform
-
-if ANDROID
-
 config ANDROID_BINDER_IPC
 	bool "Android Binder IPC Driver"
 	depends on MMU
+	depends on NET
+	depends on EVENT_TRACING
 	default n
 	help
+	  Binder is used in Android for both communication between processes,
+	  and remote method invocation.
+
+	  This means one Android process can call a method/routine in another
+	  Android process, using Binder to identify, invoke and pass arguments
+	  between said processes.
+
+config ANDROID_BINDER_IPC_RUST
+	tristate "Rust version of Android Binder IPC Driver"
+	depends on RUST && MMU && NET
+	help
+	  This enables the Rust implementation of the Binder driver.
+
 	  Binder is used in Android for both communication between processes,
 	  and remote method invocation.
 
@@ -34,7 +42,7 @@ config ANDROID_BINDERFS
 
 config ANDROID_BINDER_DEVICES
 	string "Android Binder devices"
-	depends on ANDROID_BINDER_IPC
+	depends on ANDROID_BINDER_IPC || ANDROID_BINDER_IPC_RUST
 	default "binder,hwbinder,vndbinder"
 	help
 	  Default value for the binder.devices parameter.
@@ -44,26 +52,16 @@ config ANDROID_BINDER_DEVICES
 	  created. Each binder device has its own context manager, and is
 	  therefore logically separated from the other devices.
 
-config ANDROID_BINDER_IPC_SELFTEST
-	bool "Android Binder IPC Driver Selftest"
-	depends on ANDROID_BINDER_IPC
+config ANDROID_BINDER_ALLOC_KUNIT_TEST
+	tristate "KUnit Tests for Android Binder Alloc" if !KUNIT_ALL_TESTS
+	depends on ANDROID_BINDER_IPC && KUNIT
+	default KUNIT_ALL_TESTS
 	help
-	  This feature allows binder selftest to run.
+	  This feature builds the binder alloc KUnit tests.
 
-	  Binder selftest checks the allocation and free of binder buffers
-	  exhaustively with combinations of various buffer sizes and
-	  alignments.
-
-config ANDROID_DEBUG_SYMBOLS
-	bool "Android Debug Symbols"
-	help
-	  Enables export of debug symbols that are useful for offline debugging
-	  of a kernel. These symbols would be used in vendor modules to find
-	  addresses of the core kernel symbols for vendor extensions.
-
-	  This driver is statically compiled into kernel and maintains all the
-	  required symbol addresses for vendor modules and provides necessary
-	  interface vendor modules.
+	  Each test case runs using a pared-down binder_alloc struct and
+	  test-specific freelist, which allows this KUnit module to be loaded
+	  for testing without interfering with a running system.
 
 config ANDROID_VENDOR_HOOKS
 	bool "Android Vendor Hooks"
@@ -74,8 +72,20 @@ config ANDROID_VENDOR_HOOKS
 	  Allow vendor modules to attach to tracepoint "hooks" defined via
 	  DECLARE_HOOK or DECLARE_RESTRICTED_HOOK.
 
+config ANDROID_DEBUG_KINFO
+	bool "Android Debug Kernel Information Support"
+	depends on KALLSYMS
+	help
+	  This supports kernel information backup for bootloader usage.
+	  Specifics:
+	   - The kallsyms symbols for unwind_backtrace
+	   - Page directory pointer
+	   - UTS_RELEASE
+	   - BUILD_INFO(ro.build.fingerprint)
+
 config ANDROID_KABI_RESERVE
 	bool "Android KABI reserve padding"
+	depends on 64BIT
 	default y
 	help
 	  This option enables the padding that the Android GKI kernel adds
@@ -92,6 +102,7 @@ config ANDROID_KABI_RESERVE
 
 config ANDROID_VENDOR_OEM_DATA
 	bool "Android vendor and OEM data padding"
+	depends on 64BIT
 	default y
 	help
 	  This option enables the padding that the Android GKI kernel adds
@@ -109,16 +120,6 @@ config ANDROID_VENDOR_OEM_DATA
 
 	  If even slightly unsure, say Y.
 
-config ANDROID_WRAPFD
-	bool "WrapFD Driver"
-	depends on MMU
-	help
-	  Enable WrapFD driver to control ability to map a file
-
-	  WrapFD allows wrapping an fd representing a memory buffer into a new
-	  file supporting ioctl API for file ownership that controls ability to
-	  map the file.
-
 config ANDROID_WRAPFD_KUNIT_TEST
 	tristate "KUnit test for wrapfd driver" if !KUNIT_ALL_TESTS
 	depends on KUNIT
@@ -132,6 +133,6 @@ config ANDROID_WRAPFD_KUNIT_TEST
 
 	  If unsure, say N.
 
-endif # if ANDROID
+source "drivers/android/wrapfd/Kconfig"
 
 endmenu

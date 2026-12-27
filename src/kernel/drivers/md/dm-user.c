@@ -275,11 +275,6 @@ static inline struct target *target_from_target(struct dm_target *target)
 	return target->private;
 }
 
-static inline struct target *target_from_miscdev(struct miscdevice *miscdev)
-{
-	return container_of(miscdev, struct target, miscdev);
-}
-
 static inline struct channel *channel_from_file(struct file *file)
 {
 	WARN_ON(file->private_data == NULL);
@@ -312,7 +307,6 @@ static inline size_t bio_bytes_needed_to_user(struct bio *bio)
 	case REQ_OP_FLUSH:
 	case REQ_OP_DISCARD:
 	case REQ_OP_SECURE_ERASE:
-	case REQ_OP_WRITE_SAME:
 	case REQ_OP_WRITE_ZEROES:
 		return sizeof(struct dm_user_message);
 
@@ -334,7 +328,6 @@ static inline size_t bio_bytes_needed_from_user(struct bio *bio)
 	case REQ_OP_FLUSH:
 	case REQ_OP_DISCARD:
 	case REQ_OP_SECURE_ERASE:
-	case REQ_OP_WRITE_SAME:
 	case REQ_OP_WRITE_ZEROES:
 		return sizeof(struct dm_user_message);
 
@@ -360,8 +353,6 @@ static inline long bio_type_to_user_type(struct bio *bio)
 		return DM_USER_REQ_MAP_DISCARD;
 	case REQ_OP_SECURE_ERASE:
 		return DM_USER_REQ_MAP_SECURE_ERASE;
-	case REQ_OP_WRITE_SAME:
-		return DM_USER_REQ_MAP_WRITE_SAME;
 	case REQ_OP_WRITE_ZEROES:
 		return DM_USER_REQ_MAP_WRITE_ZEROES;
 
@@ -1018,7 +1009,6 @@ static int dev_release(struct inode *inode, struct file *file)
 static const struct file_operations file_operations = {
 	.owner = THIS_MODULE,
 	.open = dev_open,
-	.llseek = no_llseek,
 	.read_iter = dev_read,
 	.write_iter = dev_write,
 	.release = dev_release,

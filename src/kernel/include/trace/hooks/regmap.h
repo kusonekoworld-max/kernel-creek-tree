@@ -8,13 +8,8 @@
 #define _TRACE_HOOK_REGMAP_H
 #include <trace/hooks/vendor_hooks.h>
 
-#ifdef __GENKSYMS__
-#include <../drivers/base/regmap/internal.h>
-#include <linux/regmap.h>
-#endif
-
-struct regmap;
 struct regmap_config;
+struct regmap;
 
 /*
  * Following tracepoints are not exported in tracefs and provide a

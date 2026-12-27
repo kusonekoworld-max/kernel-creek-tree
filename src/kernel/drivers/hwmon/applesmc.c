@@ -391,7 +391,7 @@ static const struct applesmc_entry *applesmc_get_entry_by_index(int index)
 	cache->len = info[0];
 	memcpy(cache->type, &info[1], 4);
 	cache->flags = info[5];
-	cache->valid = 1;
+	cache->valid = true;
 
 out:
 	mutex_unlock(&smcreg.mutex);
@@ -1249,17 +1249,12 @@ static void applesmc_release_light_sensor(void)
 
 static int applesmc_create_key_backlight(void)
 {
-	int ret;
-
 	if (!smcreg.has_key_backlight)
 		return 0;
 	applesmc_led_wq = create_singlethread_workqueue("applesmc-led");
 	if (!applesmc_led_wq)
 		return -ENOMEM;
-	ret = led_classdev_register(&pdev->dev, &applesmc_backlight);
-	if (ret)
-		destroy_workqueue(applesmc_led_wq);
-	return ret;
+	return led_classdev_register(&pdev->dev, &applesmc_backlight);
 }
 
 static void applesmc_release_key_backlight(void)

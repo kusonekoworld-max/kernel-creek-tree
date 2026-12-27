@@ -5,6 +5,7 @@
  * Copyright (C) 2026, Google LLC.
  * Author: Suren Baghdasaryan <surenb@google.com>
  */
+#include <kunit/device.h>
 #include <kunit/test.h>
 
 #include <linux/atomic.h>
@@ -16,7 +17,6 @@
 #include <linux/jiffies.h>
 #include <linux/kthread.h>
 #include <linux/mman.h>
-#include <linux/platform_device.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
@@ -116,87 +116,72 @@ static struct test_data {
 	struct dma_buf *dmabuf;
 	int empty_wrapfd;
 	int wrapfd;
+	bool emptied;
 	struct file *file;
 	struct file *empty_file;
 } test_data;
 
-static int wrapfd_test_init(struct kunit *test)
+static int wrapfd_suite_init(struct kunit_suite *suite)
 {
-	struct platform_device *pdev1;
-	struct platform_device *pdev2;
 	struct dma_buf *dmabuf;
-	struct device *dev1;
+	int empty_wrapfd;
 	int dmabuf_fd;
-	int empty_fd;
-	int wrap_fd;
-
-	kunit_skip(test,
-		   "b/590561996: create_owned_wrap() cannot be called from kernel security domain");
+	int wrapfd;
+	int err;
 
 	memset(&test_data, 0, sizeof(test_data));
 
 	dmabuf = create_test_dmabuf();
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, dmabuf);
+	if (IS_ERR(dmabuf)) {
+		err = PTR_ERR(dmabuf);
+		pr_err("Failed to create DMA-BUF: %d\n", err);
+		return err;
+	}
 
 	dmabuf_fd = dma_buf_fd(dmabuf, O_CLOEXEC);
 	if (dmabuf_fd < 0) {
+		err = dmabuf_fd;
+		pr_err("Failed to install dmabuf fd: %d\n", err);
 		dma_buf_put(dmabuf);
-		KUNIT_FAIL(test, "Failed to install dmabuf fd: %d", dmabuf_fd);
-		return dmabuf_fd;
+		return err;
 	}
 
-	empty_fd = create_wrapfd(dmabuf_fd, PROT_READ | PROT_WRITE);
-	if (empty_fd < 0) {
-		close_fd(dmabuf_fd);
-		KUNIT_FAIL(test, "Failed to create wrapfd: %d", empty_fd);
-		return empty_fd;
+	/*
+	 * Can't empty now because device to take the ownership is not ready yet.
+	 * Will do that after devices are initialized in wrapfd_test_init().
+	 */
+	empty_wrapfd = create_wrapfd(dmabuf_fd, PROT_READ | PROT_WRITE);
+	if (empty_wrapfd < 0) {
+		err = empty_wrapfd;
+		pr_err("Failed to create wrapfd: %d\n", err);
+		goto close_dmabuf;
 	}
 
-	wrap_fd = create_wrapfd(dmabuf_fd, PROT_READ | PROT_WRITE);
-	if (wrap_fd < 0) {
-		close_fd(empty_fd);
-		close_fd(dmabuf_fd);
-		KUNIT_FAIL(test, "Failed to create wrapfd: %d", wrap_fd);
-		return wrap_fd;
+	wrapfd = create_wrapfd(dmabuf_fd, PROT_READ | PROT_WRITE);
+	if (wrapfd < 0) {
+		err = wrapfd;
+		pr_err("Failed to create wrapfd: %d\n", err);
+		goto close_empty_wrapfd;
 	}
 	close_fd(dmabuf_fd);
 
 	test_data.dmabuf = dmabuf;
-	test_data.wrapfd = wrap_fd;
-	test_data.empty_wrapfd = empty_fd;
-	test_data.file = fget(wrap_fd);
-	test_data.empty_file = fget(empty_fd);
-
-	pdev1 = platform_device_register_simple("mock_device1",
-						PLATFORM_DEVID_NONE, NULL, 0);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, pdev1);
-	dev1 = &pdev1->dev;
-	test_data.mock_dev1 = dev1;
-
-	pdev2 = platform_device_register_simple("mock_device2",
-						PLATFORM_DEVID_NONE, NULL, 0);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, pdev2);
-	test_data.mock_dev2 = &pdev2->dev;
-
-	KUNIT_ASSERT_EQ(test, wrapfd_acquire_ownership(test_data.empty_file, dev1), 0);
-	KUNIT_ASSERT_EQ(test, empty_wrapfd(test_data.empty_file, dev1), 0);
-	KUNIT_ASSERT_EQ(test, wrapfd_release_ownership(test_data.empty_file, dev1), 0);
+	test_data.wrapfd = wrapfd;
+	test_data.empty_wrapfd = empty_wrapfd;
+	test_data.file = fget(wrapfd);
+	test_data.empty_file = fget(empty_wrapfd);
 
 	return 0;
+close_empty_wrapfd:
+	close_fd(empty_wrapfd);
+close_dmabuf:
+	close_fd(dmabuf_fd);
+
+	return err;
 }
 
-static void wrapfd_test_exit(struct kunit *test)
+static void wrapfd_suite_exit(struct kunit_suite *suite)
 {
-	if (test_data.mock_dev2) {
-		platform_device_unregister(
-			to_platform_device(test_data.mock_dev2));
-		test_data.mock_dev2 = NULL;
-	}
-	if (test_data.mock_dev1) {
-		platform_device_unregister(
-			to_platform_device(test_data.mock_dev1));
-		test_data.mock_dev1 = NULL;
-	}
 	if (!test_data.dmabuf)
 		return;
 
@@ -205,7 +190,44 @@ static void wrapfd_test_exit(struct kunit *test)
 
 	close_fd(test_data.wrapfd);
 	fput(test_data.empty_file);
-	test_data.dmabuf = NULL;
+}
+
+static int wrapfd_test_init(struct kunit *test)
+{
+	struct device *dev1;
+	struct device *dev2;
+
+	if (!test_data.dmabuf)
+		kunit_skip(test, "DMA-BUF was not created");
+
+	dev1 = kunit_device_register(test, "mock_device1");
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, dev1);
+	test_data.mock_dev1 = dev1;
+
+	dev2 = kunit_device_register(test, "mock_device2");
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, dev2);
+	test_data.mock_dev2 = dev2;
+
+	if (!test_data.emptied) {
+		KUNIT_ASSERT_EQ(test, wrapfd_acquire_ownership(test_data.empty_file, dev1), 0);
+		KUNIT_ASSERT_EQ(test, empty_wrapfd(test_data.empty_file, dev1), 0);
+		KUNIT_ASSERT_EQ(test, wrapfd_release_ownership(test_data.empty_file, dev1), 0);
+		test_data.emptied = true;
+	}
+
+	return 0;
+}
+
+static void wrapfd_test_exit(struct kunit *test)
+{
+	if (test_data.mock_dev2) {
+		kunit_device_unregister(test, test_data.mock_dev2);
+		test_data.mock_dev2 = NULL;
+	}
+	if (test_data.mock_dev1) {
+		kunit_device_unregister(test, test_data.mock_dev1);
+		test_data.mock_dev1 = NULL;
+	}
 }
 
 static void wrapfd_get_mappable_test(struct kunit *test)
@@ -395,7 +417,7 @@ static struct file *create_owned_wrap(struct kunit *test, struct device *dev, in
 	close_fd(dmabuf_fd);
 	KUNIT_ASSERT_GE(test, wrapfd, 0);
 	file = fget(wrapfd);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, file);
+	KUNIT_ASSERT_NOT_NULL(test, file);
 	KUNIT_ASSERT_EQ(test, wrapfd_acquire_ownership(file, dev), 0);
 	*wrapfdp = wrapfd;
 
@@ -819,13 +841,15 @@ static struct kunit_suite wrapfd_test_module = {
 	.name = "wrapfd",
 	.init = wrapfd_test_init,
 	.exit = wrapfd_test_exit,
+	.suite_init = wrapfd_suite_init,
+	.suite_exit = wrapfd_suite_exit,
 	.test_cases = wrapfd_test_cases,
 };
 
 kunit_test_suites(&wrapfd_test_module);
 
 MODULE_DESCRIPTION("KUnit test for the wrapfd driver");
-MODULE_IMPORT_NS(DMA_BUF);
-MODULE_IMPORT_NS(EXPORTED_FOR_KUNIT_TESTING);
-MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
+MODULE_IMPORT_NS("DMA_BUF");
+MODULE_IMPORT_NS("EXPORTED_FOR_KUNIT_TESTING");
+MODULE_IMPORT_NS("ANDROID_GKI_VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
 MODULE_LICENSE("GPL");

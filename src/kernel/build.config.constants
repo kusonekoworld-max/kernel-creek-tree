@@ -1,2 +1,1 @@
-BRANCH=android13-5.15
-CLANG_VERSION=r450784e
+bazel/constants.scl

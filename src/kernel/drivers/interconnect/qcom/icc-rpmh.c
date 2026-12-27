@@ -1,26 +1,53 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2023, Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2020, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/interconnect.h>
 #include <linux/interconnect-provider.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
-#include <linux/of_device.h>
 #include <linux/slab.h>
-#include <soc/qcom/socinfo.h>
 
 #include "bcm-voter.h"
-#include "icc-debug.h"
+#include "icc-common.h"
 #include "icc-rpmh.h"
-#include "qnoc-qos.h"
 
-static LIST_HEAD(qnoc_probe_list);
-static DEFINE_MUTEX(probe_list_lock);
+/* QNOC QoS */
+#define QOSGEN_MAINCTL_LO(p, qp)	(0x8 + (p->port_offsets[qp]))
+#define QOS_SLV_URG_MSG_EN_MASK		GENMASK(3, 3)
+#define QOS_DFLT_PRIO_MASK		GENMASK(6, 4)
+#define QOS_DISABLE_MASK		GENMASK(24, 24)
+
+/**
+ * qcom_icc_set_qos - initialize static QoS configurations
+ * @qp: qcom icc provider to which @node belongs
+ * @node: qcom icc node to operate on
+ */
+static void qcom_icc_set_qos(struct qcom_icc_provider *qp,
+			     struct qcom_icc_node *node)
+{
+	const struct qcom_icc_qosbox *qos = node->qosbox;
+	int port;
+
+	for (port = 0; port < qos->num_ports; port++) {
+		regmap_update_bits(qp->regmap, QOSGEN_MAINCTL_LO(qos, port),
+				   QOS_DISABLE_MASK,
+				   FIELD_PREP(QOS_DISABLE_MASK, qos->prio_fwd_disable));
+
+		regmap_update_bits(qp->regmap, QOSGEN_MAINCTL_LO(qos, port),
+				   QOS_DFLT_PRIO_MASK,
+				   FIELD_PREP(QOS_DFLT_PRIO_MASK, qos->prio));
+
+		regmap_update_bits(qp->regmap, QOSGEN_MAINCTL_LO(qos, port),
+				   QOS_SLV_URG_MSG_EN_MASK,
+				   FIELD_PREP(QOS_SLV_URG_MSG_EN_MASK, qos->urg_fwd));
+	}
+}
 
 /**
  * qcom_icc_pre_aggregate - cleans up stale values from prior icc_set
@@ -38,19 +65,12 @@ void qcom_icc_pre_aggregate(struct icc_node *node)
 	for (i = 0; i < QCOM_ICC_NUM_BUCKETS; i++) {
 		qn->sum_avg[i] = 0;
 		qn->max_peak[i] = 0;
-		qn->perf_mode[i] = false;
 	}
 
 	for (i = 0; i < qn->num_bcms; i++)
-		qcom_icc_bcm_voter_add(qp->voters[qn->bcms[i]->voter_idx],
-				       qn->bcms[i]);
-
+		qcom_icc_bcm_voter_add(qp->voter, qn->bcms[i]);
 }
 EXPORT_SYMBOL_GPL(qcom_icc_pre_aggregate);
-
-static void qcom_icc_pre_aggregate_stub(struct icc_node *node)
-{
-}
 
 /**
  * qcom_icc_aggregate - aggregate bw for buckets indicated by tag
@@ -76,8 +96,6 @@ int qcom_icc_aggregate(struct icc_node *node, u32 tag, u32 avg_bw,
 		if (tag & BIT(i)) {
 			qn->sum_avg[i] += avg_bw;
 			qn->max_peak[i] = max_t(u32, qn->max_peak[i], peak_bw);
-			if (tag & QCOM_ICC_TAG_PERF_MODE && (avg_bw || peak_bw))
-				qn->perf_mode[i] = true;
 		}
 
 		if (node->init_avg || node->init_peak) {
@@ -93,13 +111,6 @@ int qcom_icc_aggregate(struct icc_node *node, u32 tag, u32 avg_bw,
 }
 EXPORT_SYMBOL_GPL(qcom_icc_aggregate);
 
-int qcom_icc_aggregate_stub(struct icc_node *node, u32 tag, u32 avg_bw,
-			    u32 peak_bw, u32 *agg_avg, u32 *agg_peak)
-{
-	return 0;
-}
-EXPORT_SYMBOL(qcom_icc_aggregate_stub);
-
 /**
  * qcom_icc_set - set the constraints based on path
  * @src: source node for the path to set constraints on
@@ -110,9 +121,7 @@ EXPORT_SYMBOL(qcom_icc_aggregate_stub);
 int qcom_icc_set(struct icc_node *src, struct icc_node *dst)
 {
 	struct qcom_icc_provider *qp;
-	struct qcom_icc_node *qn;
 	struct icc_node *node;
-	int i, ret = 0;
 
 	if (!src)
 		node = dst;
@@ -120,69 +129,12 @@ int qcom_icc_set(struct icc_node *src, struct icc_node *dst)
 		node = src;
 
 	qp = to_qcom_provider(node->provider);
-	qn = node->data;
 
-	for (i = 0; i < qp->num_voters; i++)
-		qcom_icc_bcm_voter_commit(qp->voters[i]);
+	qcom_icc_bcm_voter_commit(qp->voter);
 
-	/* Defer setting QoS until the first non-zero bandwidth request. */
-	if (qn && qn->qosbox && !qn->qosbox->initialized &&
-	    !qp->skip_qos && (node->avg_bw || node->peak_bw)) {
-		ret = clk_bulk_prepare_enable(qp->num_clks, qp->clks);
-		if (ret) {
-			pr_err("%s: Clock enable failed for node %s\n",
-				__func__, node->name);
-			return ret;
-		}
-
-		qn->noc_ops->set_qos(qn);
-		clk_bulk_disable_unprepare(qp->num_clks, qp->clks);
-		qn->qosbox->initialized = true;
-	}
-
-	return ret;
+	return 0;
 }
 EXPORT_SYMBOL_GPL(qcom_icc_set);
-
-int qcom_icc_set_stub(struct icc_node *src, struct icc_node *dst)
-{
-	return 0;
-}
-EXPORT_SYMBOL(qcom_icc_set_stub);
-
-int qcom_icc_get_bw_stub(struct icc_node *node, u32 *avg, u32 *peak)
-{
-	*avg = 0;
-	*peak = 0;
-
-	return 0;
-}
-EXPORT_SYMBOL(qcom_icc_get_bw_stub);
-
-struct icc_node_data *qcom_icc_xlate_extended(struct of_phandle_args *spec, void *data)
-{
-	struct icc_node_data *ndata;
-	struct icc_node *node;
-
-	node = of_icc_xlate_onecell(spec, data);
-	if (IS_ERR(node))
-		return ERR_CAST(node);
-
-	ndata = kzalloc(sizeof(*ndata), GFP_KERNEL);
-	if (!ndata)
-		return ERR_PTR(-ENOMEM);
-
-	ndata->node = node;
-
-	if (spec->args_count == 2)
-		ndata->tag = spec->args[1];
-
-	if (spec->args_count > 2)
-		pr_warn("%pOF: Too many arguments, path tag is not parsed\n", spec->np);
-
-	return ndata;
-}
-EXPORT_SYMBOL_GPL(qcom_icc_xlate_extended);
 
 /**
  * qcom_icc_bcm_init - populates bcm aux data and connect qnodes
@@ -191,18 +143,15 @@ EXPORT_SYMBOL_GPL(qcom_icc_xlate_extended);
  *
  * Return: 0 on success, or an error code otherwise
  */
-int qcom_icc_bcm_init(struct qcom_icc_provider *qp, struct qcom_icc_bcm *bcm,
-		      struct device *dev)
+int qcom_icc_bcm_init(struct qcom_icc_bcm *bcm, struct device *dev)
 {
 	struct qcom_icc_node *qn;
 	const struct bcm_db *data;
-	struct bcm_voter *voter;
 	size_t data_count;
-	int ret;
 	int i;
 
 	/* BCM is already initialised*/
-	if (bcm->disabled || bcm->addr)
+	if (bcm->addr)
 		return 0;
 
 	bcm->addr = cmd_db_read_addr(bcm->name);
@@ -224,8 +173,8 @@ int qcom_icc_bcm_init(struct qcom_icc_provider *qp, struct qcom_icc_bcm *bcm,
 		return -EINVAL;
 	}
 
-	bcm->aux_data.unit = max_t(u32, 1, le32_to_cpu(data->unit));
-	bcm->aux_data.width = max_t(u16, 1, le16_to_cpu(data->width));
+	bcm->aux_data.unit = le32_to_cpu(data->unit);
+	bcm->aux_data.width = le16_to_cpu(data->width);
 	bcm->aux_data.vcd = data->vcd;
 	bcm->aux_data.reserved = data->reserved;
 	INIT_LIST_HEAD(&bcm->list);
@@ -241,98 +190,23 @@ int qcom_icc_bcm_init(struct qcom_icc_provider *qp, struct qcom_icc_bcm *bcm,
 		qn->num_bcms++;
 	}
 
-	if (bcm->keepalive || bcm->keepalive_early) {
-		voter = qp->voters[bcm->voter_idx];
-		qcom_icc_bcm_voter_add(voter, bcm);
-
-		ret = qcom_icc_bcm_voter_commit(voter);
-		if (ret) {
-			dev_err(dev, "failed to place initial vote for %s\n",
-				bcm->name);
-			return ret;
-		}
-	}
-
 	return 0;
 }
 EXPORT_SYMBOL_GPL(qcom_icc_bcm_init);
 
-static bool bcm_needs_qos_proxy(struct qcom_icc_bcm *bcm)
-{
-	int i;
-
-	if (bcm->qos_proxy)
-		return true;
-
-	if (bcm->voter_idx == 0)
-		for (i = 0; i < bcm->num_nodes; i++)
-			if (bcm->nodes[i]->qosbox)
-				return true;
-
-	return false;
-}
-
-static int enable_qos_deps(struct qcom_icc_provider *qp)
-{
-	struct qcom_icc_bcm *bcm;
-	struct bcm_voter *voter;
-	bool keepalive;
-	int ret, i;
-
-	for (i = 0; i < qp->num_bcms; i++) {
-		bcm = qp->bcms[i];
-		if (bcm_needs_qos_proxy(bcm)) {
-			keepalive = bcm->keepalive;
-			bcm->keepalive = true;
-
-			voter = qp->voters[bcm->voter_idx];
-			qcom_icc_bcm_voter_add(voter, bcm);
-			ret = qcom_icc_bcm_voter_commit(voter);
-
-			bcm->keepalive = keepalive;
-
-			if (ret) {
-				dev_err(qp->dev, "failed to vote BW to %s for QoS\n",
-					bcm->name);
-				return ret;
-			}
-		}
-	}
-
-	ret = clk_bulk_prepare_enable(qp->num_clks, qp->clks);
-	if (ret) {
-		dev_err(qp->dev, "failed to enable clocks for QoS\n");
-		return ret;
-	}
-
-	return 0;
-}
-
-static void disable_qos_deps(struct qcom_icc_provider *qp)
-{
-	struct qcom_icc_bcm *bcm;
-	struct bcm_voter *voter;
-	int i;
-
-	clk_bulk_disable_unprepare(qp->num_clks, qp->clks);
-
-	for (i = 0; i < qp->num_bcms; i++) {
-		bcm = qp->bcms[i];
-		if (bcm_needs_qos_proxy(bcm)) {
-			voter = qp->voters[bcm->voter_idx];
-			qcom_icc_bcm_voter_add(voter, bcm);
-			qcom_icc_bcm_voter_commit(voter);
-		}
-	}
-}
-
-int qcom_icc_rpmh_configure_qos(struct qcom_icc_provider *qp)
+/**
+ * qcom_icc_rpmh_configure_qos - configure QoS parameters
+ * @qp: qcom icc provider associated with QoS endpoint nodes
+ *
+ * Return: 0 on success, or an error code otherwise
+ */
+static int qcom_icc_rpmh_configure_qos(struct qcom_icc_provider *qp)
 {
 	struct qcom_icc_node *qnode;
 	size_t i;
 	int ret;
 
-	ret = enable_qos_deps(qp);
+	ret = clk_bulk_prepare_enable(qp->num_clks, qp->clks);
 	if (ret)
 		return ret;
 
@@ -341,82 +215,13 @@ int qcom_icc_rpmh_configure_qos(struct qcom_icc_provider *qp)
 		if (!qnode)
 			continue;
 
-		if (qnode->qosbox) {
-			qnode->noc_ops->set_qos(qnode);
-			qnode->qosbox->initialized = true;
-		}
+		if (qnode->qosbox)
+			qcom_icc_set_qos(qp, qnode);
 	}
 
-	disable_qos_deps(qp);
+	clk_bulk_disable_unprepare(qp->num_clks, qp->clks);
 
 	return ret;
-}
-EXPORT_SYMBOL(qcom_icc_rpmh_configure_qos);
-
-static struct regmap *qcom_icc_rpmh_map(struct platform_device *pdev,
-					const struct qcom_icc_desc *desc)
-{
-	void __iomem *base;
-	struct resource *res;
-	struct device *dev = &pdev->dev;
-
-	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-	if (!res)
-		return NULL;
-
-	base = devm_ioremap(dev, res->start, resource_size(res));
-	if (IS_ERR(base))
-		return ERR_CAST(base);
-
-	return devm_regmap_init_mmio(dev, base, desc->config);
-}
-
-static bool is_voter_disabled(char *voter)
-{
-	if (!voter)
-		return true;
-
-	if ((strnstr(voter, "disp", strlen(voter)) && socinfo_get_part_info(PART_DISPLAY)) ||
-	    (strnstr(voter, "cam", strlen(voter)) && socinfo_get_part_info(PART_CAMERA)))
-		return true;
-
-	return false;
-}
-
-static int qcom_icc_init_disabled_parts(struct qcom_icc_provider *qp)
-{
-	struct qcom_icc_bcm *bcm;
-	struct qcom_icc_node **qnodes, *qn;
-	const struct qcom_icc_desc *desc;
-	int voter_idx, i, j;
-	char *voter_name;
-
-	desc = of_device_get_match_data(qp->dev);
-	if (!desc)
-		return -EINVAL;
-
-	for (i = 0; i < qp->num_bcms; i++) {
-		bcm = qp->bcms[i];
-		voter_idx = bcm->voter_idx;
-		voter_name = desc->voters[voter_idx];
-
-		/* Disable BCMs incase of NO display or No Camera */
-		if (is_voter_disabled(voter_name)) {
-			bcm->disabled = true;
-			qnodes = qp->nodes;
-
-			for (j = 0; j < qp->num_nodes; j++) {
-				qn = qnodes[j];
-				if (!qn)
-					continue;
-
-				if (strnstr(qn->name, voter_name, strlen(qn->name)))
-					qn->disabled = true;
-			}
-		}
-	}
-
-	return 0;
 }
 
 int qcom_icc_rpmh_probe(struct platform_device *pdev)
@@ -425,7 +230,7 @@ int qcom_icc_rpmh_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct icc_onecell_data *data;
 	struct icc_provider *provider;
-	struct qcom_icc_node **qnodes, *qn;
+	struct qcom_icc_node * const *qnodes, *qn;
 	struct qcom_icc_provider *qp;
 	struct icc_node *node;
 	size_t num_nodes, i, j;
@@ -445,171 +250,129 @@ int qcom_icc_rpmh_probe(struct platform_device *pdev)
 	data = devm_kzalloc(dev, struct_size(data, nodes, num_nodes), GFP_KERNEL);
 	if (!data)
 		return -ENOMEM;
-
-	qp->stub = of_property_read_bool(pdev->dev.of_node, "qcom,stub");
-	qp->skip_qos = of_property_read_bool(pdev->dev.of_node, "qcom,skip-qos");
+	data->num_nodes = num_nodes;
 
 	provider = &qp->provider;
 	provider->dev = dev;
-	provider->set = qcom_icc_set_stub;
-	provider->pre_aggregate = qcom_icc_pre_aggregate_stub;
-	provider->aggregate = qcom_icc_aggregate_stub;
+	provider->set = qcom_icc_set;
+	provider->pre_aggregate = qcom_icc_pre_aggregate;
+	provider->aggregate = qcom_icc_aggregate;
 	provider->xlate_extended = qcom_icc_xlate_extended;
-	INIT_LIST_HEAD(&provider->nodes);
 	provider->data = data;
-	provider->get_bw = qcom_icc_get_bw_stub;
+
+	icc_provider_init(provider);
 
 	qp->dev = dev;
 	qp->bcms = desc->bcms;
 	qp->nodes = desc->nodes;
+	qp->num_bcms = desc->num_bcms;
 	qp->num_nodes = desc->num_nodes;
 
-	if (!qp->stub) {
-		qp->num_bcms = desc->num_bcms;
-		qp->num_voters = desc->num_voters;
-
-		qp->voters = devm_kcalloc(&pdev->dev, qp->num_voters,
-					  sizeof(*qp->voters), GFP_KERNEL);
-
-		if (!qp->voters)
-			return -ENOMEM;
-
-		ret = qcom_icc_init_disabled_parts(qp);
-		if (ret)
-			return ret;
-
-		for (i = 0; i < qp->num_voters; i++) {
-			if (!is_voter_disabled(desc->voters[i])) {
-				qp->voters[i] = of_bcm_voter_get(qp->dev, desc->voters[i]);
-				if (IS_ERR(qp->voters[i]))
-					return PTR_ERR(qp->voters[i]);
-			}
-		}
-	}
-
-	qp->regmap = qcom_icc_rpmh_map(pdev, desc);
-	if (IS_ERR(qp->regmap))
-		return PTR_ERR(qp->regmap);
-
-	ret = icc_provider_add(provider);
-	if (ret)
-		return ret;
-
-	qp->num_clks = devm_clk_bulk_get_all(qp->dev, &qp->clks);
-	if (qp->num_clks < 0)
-		return qp->num_clks;
+	qp->voter = of_bcm_voter_get(qp->dev, NULL);
+	if (IS_ERR(qp->voter))
+		return PTR_ERR(qp->voter);
 
 	for (i = 0; i < qp->num_bcms; i++)
-		qcom_icc_bcm_init(qp, qp->bcms[i], dev);
+		qcom_icc_bcm_init(qp->bcms[i], dev);
 
 	for (i = 0; i < num_nodes; i++) {
 		qn = qnodes[i];
-		if (!qn || qn->disabled)
+		if (!qn)
 			continue;
 
-		qn->regmap = dev_get_regmap(qp->dev, NULL);
-
-		node = icc_node_create(qn->id);
-		if (IS_ERR(node)) {
-			ret = PTR_ERR(node);
-			goto err;
+		if (desc->alloc_dyn_id) {
+			if (!qn->node)
+				qn->node = icc_node_create_dyn();
+			node = qn->node;
+		} else {
+			node = icc_node_create(qn->id);
 		}
 
-		node->name = qn->name;
+		if (IS_ERR(node)) {
+			ret = PTR_ERR(node);
+			goto err_remove_nodes;
+		}
+
+		ret = icc_node_set_name(node, provider, qn->name);
+		if (ret) {
+			icc_node_destroy(node->id);
+			goto err_remove_nodes;
+		}
+
 		node->data = qn;
 		icc_node_add(node, provider);
 
-		for (j = 0; j < qn->num_links; j++)
-			icc_link_create(node, qn->links[j]);
+		for (j = 0; j < qn->num_links; j++) {
+			if (desc->alloc_dyn_id)
+				icc_link_nodes(node, &qn->link_nodes[j]->node);
+			else
+				icc_link_create(node, qn->links[j]);
+		}
 
 		data->nodes[i] = node;
 	}
 
-	data->num_nodes = num_nodes;
+	if (desc->config) {
+		struct resource *res;
+		void __iomem *base;
 
-	if (!qp->skip_qos) {
+		base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
+		if (IS_ERR(base))
+			goto skip_qos_config;
+
+		qp->regmap = devm_regmap_init_mmio(dev, base, desc->config);
+		if (IS_ERR(qp->regmap)) {
+			dev_info(dev, "Skipping QoS, regmap failed; %ld\n", PTR_ERR(qp->regmap));
+			goto skip_qos_config;
+		}
+
+		qp->num_clks = devm_clk_bulk_get_all(qp->dev, &qp->clks);
+		if (qp->num_clks == -EPROBE_DEFER)
+			return dev_err_probe(dev, qp->num_clks, "Failed to get QoS clocks\n");
+
+		if (qp->num_clks < 0 || (!qp->num_clks && desc->qos_requires_clocks)) {
+			dev_info(dev, "Skipping QoS, failed to get clk: %d\n", qp->num_clks);
+			goto skip_qos_config;
+		}
+
 		ret = qcom_icc_rpmh_configure_qos(qp);
 		if (ret)
-			goto err;
+			dev_info(dev, "Failed to program QoS: %d\n", ret);
 	}
+
+skip_qos_config:
+	ret = icc_provider_register(provider);
+	if (ret)
+		goto err_remove_nodes;
 
 	platform_set_drvdata(pdev, qp);
 
-	if (!qp->stub) {
-		provider->set = qcom_icc_set;
-		provider->pre_aggregate = qcom_icc_pre_aggregate;
-		provider->aggregate = qcom_icc_aggregate;
+	/* Populate child NoC devices if any */
+	if (of_get_child_count(dev->of_node) > 0) {
+		ret = of_platform_populate(dev->of_node, NULL, NULL, dev);
+		if (ret)
+			goto err_deregister_provider;
 	}
 
-	qcom_icc_debug_register(provider);
-
-	mutex_lock(&probe_list_lock);
-	list_add_tail(&qp->probe_list, &qnoc_probe_list);
-	mutex_unlock(&probe_list_lock);
-
 	return 0;
-err:
-	clk_bulk_put_all(qp->num_clks, qp->clks);
+
+err_deregister_provider:
+	icc_provider_deregister(provider);
+err_remove_nodes:
 	icc_nodes_remove(provider);
-	icc_provider_del(provider);
+
 	return ret;
 }
 EXPORT_SYMBOL_GPL(qcom_icc_rpmh_probe);
 
-int qcom_icc_rpmh_remove(struct platform_device *pdev)
+void qcom_icc_rpmh_remove(struct platform_device *pdev)
 {
 	struct qcom_icc_provider *qp = platform_get_drvdata(pdev);
 
-	qcom_icc_debug_unregister(&qp->provider);
-	clk_bulk_put_all(qp->num_clks, qp->clks);
-
+	icc_provider_deregister(&qp->provider);
 	icc_nodes_remove(&qp->provider);
-	return icc_provider_del(&qp->provider);
 }
 EXPORT_SYMBOL_GPL(qcom_icc_rpmh_remove);
 
-void qcom_icc_rpmh_sync_state(struct device *dev)
-{
-	struct platform_device *pdev = to_platform_device(dev);
-	const struct of_device_id *oft = dev->driver->of_match_table;
-	struct qcom_icc_provider *qp = platform_get_drvdata(pdev);
-	struct qcom_icc_bcm *bcm;
-	struct bcm_voter *voter;
-	static int probe_count;
-	int num_providers;
-
-	for (num_providers = 0; oft[num_providers].data; num_providers++)
-		;
-
-	mutex_lock(&probe_list_lock);
-	probe_count++;
-
-	if (probe_count < num_providers) {
-		mutex_unlock(&probe_list_lock);
-		return;
-	}
-
-	list_for_each_entry(qp, &qnoc_probe_list, probe_list) {
-		int i;
-
-		for (i = 0; i < qp->num_voters; i++)
-			qcom_icc_bcm_voter_clear_init(qp->voters[i]);
-
-		for (i = 0; i < qp->num_bcms; i++) {
-			bcm = qp->bcms[i];
-			if (!bcm->keepalive && !bcm->keepalive_early)
-				continue;
-
-			bcm->keepalive_early = false;
-
-			voter = qp->voters[bcm->voter_idx];
-			qcom_icc_bcm_voter_add(voter, bcm);
-			qcom_icc_bcm_voter_commit(voter);
-		}
-	}
-
-	mutex_unlock(&probe_list_lock);
-}
-EXPORT_SYMBOL(qcom_icc_rpmh_sync_state);
-
+MODULE_DESCRIPTION("Qualcomm RPMh interconnect driver");
 MODULE_LICENSE("GPL v2");

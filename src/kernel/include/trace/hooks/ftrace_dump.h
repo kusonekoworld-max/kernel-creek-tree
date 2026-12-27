@@ -6,14 +6,8 @@
 
 #if !defined(_TRACE_HOOK_FTRACE_DUMP_H) || defined(TRACE_HEADER_MULTI_READ)
 #define _TRACE_HOOK_FTRACE_DUMP_H
+
 #include <trace/hooks/vendor_hooks.h>
-
-#ifdef __GENKSYMS__
-#include <linux/trace_seq.h>
-#include <linux/trace_events.h>
-#endif
-
-struct trace_seq;
 
 DECLARE_HOOK(android_vh_ftrace_oops_enter,
 	TP_PROTO(bool *ftrace_check),
@@ -22,10 +16,6 @@ DECLARE_HOOK(android_vh_ftrace_oops_enter,
 DECLARE_HOOK(android_vh_ftrace_oops_exit,
 	TP_PROTO(bool *ftrace_check),
 	TP_ARGS(ftrace_check));
-
-DECLARE_HOOK(android_vh_ftrace_size_check,
-	TP_PROTO(unsigned long size, bool *ftrace_check),
-	TP_ARGS(size, ftrace_check));
 
 DECLARE_HOOK(android_vh_ftrace_format_check,
 	TP_PROTO(bool *ftrace_check),

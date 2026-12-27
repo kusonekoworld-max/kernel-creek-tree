@@ -35,7 +35,6 @@ config CORESIGHT_LINK_AND_SINK_TMC
 	tristate "Coresight generic TMC driver"
 
 	depends on CORESIGHT_LINKS_AND_SINKS
-	select CORESIGHT_CSR
 	help
 	  This enables support for the Trace Memory Controller driver.
 	  Depending on its configuration the device can act as a link (embedded
@@ -134,6 +133,18 @@ config CORESIGHT_STM
 	  To compile this driver as a module, choose M here: the
 	  module will be called coresight-stm.
 
+config CORESIGHT_CTCU
+	tristate "CoreSight TMC Control Unit driver"
+	depends on CORESIGHT_LINK_AND_SINK_TMC
+	help
+	  This driver provides support for CoreSight TMC Control Unit
+	  that hosts miscellaneous configuration registers. This is
+	  primarily used for controlling the behaviors of the TMC
+	  ETR device.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called coresight-ctcu.
+
 config CORESIGHT_CPU_DEBUG
 	tristate "CoreSight CPU Debug driver"
 	depends on ARM || ARM64
@@ -189,6 +200,44 @@ config CORESIGHT_CTI_INTEGRATION_REGS
 	  registers are not used in normal operation and can leave devices in
 	  an inconsistent state.
 
+config CORESIGHT_TRBE
+	tristate "Trace Buffer Extension (TRBE) driver"
+	depends on ARM64 && CORESIGHT_SOURCE_ETM4X
+	help
+	  This driver provides support for percpu Trace Buffer Extension (TRBE).
+	  TRBE always needs to be used along with its corresponding percpu ETE
+	  component. ETE generates trace data which is then captured with TRBE.
+	  Unlike traditional sink devices, TRBE is a CPU feature accessible via
+	  system registers. But its explicit dependency with trace unit (ETE)
+	  requires it to be plugged in as a coresight sink device.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called coresight-trbe.
+
+config ULTRASOC_SMB
+	tristate "Ultrasoc system memory buffer drivers"
+	depends on ACPI || COMPILE_TEST
+	depends on ARM64 && CORESIGHT_LINKS_AND_SINKS
+	help
+	  This driver provides support for the Ultrasoc system memory buffer (SMB).
+	  SMB is responsible for receiving the trace data from Coresight ETM devices
+	  and storing them to a system buffer.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called ultrasoc-smb.
+
+config CORESIGHT_TPDM
+	tristate "CoreSight Trace, Profiling & Diagnostics Monitor driver"
+	select CORESIGHT_LINKS_AND_SINKS
+	select CORESIGHT_TPDA
+	help
+	  This driver provides support for configuring monitor. Monitors are
+	  primarily responsible for data set collection and support the
+	  ability to collect any permutation of data set types.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called coresight-tpdm.
+
 config CORESIGHT_TPDA
 	tristate "CoreSight Trace, Profiling & Diagnostics Aggregator driver"
 	help
@@ -197,33 +246,8 @@ config CORESIGHT_TPDA
 	  attached monitors and pushing the resultant data out. Multiple
 	  monitors are connected on different input ports of TPDA.
 
-config CORESIGHT_TPDM
-	tristate "CoreSight Trace, Profiling & Diagnostics Monitor driver"
-	depends on QCOM_SCM
-	help
-	  This driver provides support for configuring monitor. Monitors are
-	  primarily responsible for data set collection and support the
-	  ability to collect any permutation of data set types. Monitors are
-	  also responsible for interaction with system cross triggering.
-
-config CORESIGHT_TPDM_DEFAULT_ENABLE
-	bool "Turn on TPDM tracing by default"
-	depends on CORESIGHT_TPDM
-	help
-	  Turns on CoreSight TPDM tracing for different data set types by
-	  default. Otherwise, tracing is disabled by default but can be
-	  enabled via sysfs.
-
-	  If unsure, say 'N' here to avoid potential power and performance
-	  penalty.
-
-config CORESIGHT_CSR
-	tristate "CoreSight Slave Register driver"
-	help
-	  This driver provides support for CoreSight Slave Register block
-	  that hosts miscellaneous configuration registers.
-	  Those configuration registers can be used to control, various
-	  coresight configurations.
+	  To compile this driver as a module, choose M here: the module will be
+	  called coresight-tpda.
 
 config CORESIGHT_DUMMY
 	tristate "Dummy driver support"
@@ -233,55 +257,27 @@ config CORESIGHT_DUMMY
 	  other subsystem and use Linux drivers to configure rest of trace
 	  path.
 
-config CORESIGHT_REMOTE_ETM
-	tristate "Remote processor ETM trace support"
-	depends on QCOM_QMI_HELPERS
-	help
-	  Enables support for ETM trace collection on remote processor using
-	  CoreSight framework. Enabling this will allow turning on ETM
-	  tracing on remote processor via sysfs by configuring the required
-	  CoreSight components.
+	  To compile this driver as a module, choose M here: the module will be
+	  called coresight-dummy.
 
-config CORESIGHT_REMOTE_ETM_DEFAULT_ENABLE
-	int "default enable ETM for Remote processor based on instance id"
-	depends on CORESIGHT_REMOTE_ETM
-	default 0
-	help
-	  Support for enabling separated Remote processor ETM tracing. Depends
-	  on if instance id bit is set.
+config CORESIGHT_KUNIT_TESTS
+	  tristate "Enable Coresight unit tests"
+	  depends on KUNIT
+	  default KUNIT_ALL_TESTS
+	  help
+	    Enable Coresight unit tests. Only useful for development and not
+	    intended for production.
 
-config CORESIGHT_TGU
-	tristate "CoreSight Trigger Generation Unit driver"
+config CORESIGHT_TNOC
+	tristate "Coresight Trace Network On Chip driver"
 	help
-	  This driver provides support for Trigger Generation Unit that is
-	  used to detect patterns or sequences on a given set of signals.
-	  TGU is used to monitor a particular bus within a given region to
-	  detect illegal transaction sequences or slave responses. It is also
-	  used to monitor a data stream to detect protocol violations and to
-	  provide a trigger point for centering data around a specific event
-	  within the trace data buffer.
-
-config CORESIGHT_HWEVENT
-	tristate "CoreSight Hardware Event driver"
-	depends on CORESIGHT_STM
-	select CORESIGHT_CSR
-	help
-	  This driver provides support for monitoring and tracing CoreSight
-	  Hardware Event across STM interface. It configures Coresight
-	  Hardware Event mux control registers to select hardware events
-	  based on user input.
-
-config CORESIGHT_TRBE
-	tristate "Trace Buffer Extension (TRBE) driver"
-	depends on ARM64 && CORESIGHT_SOURCE_ETM4X
-	help
-	  This driver provides support for percpu Trace Buffer Extension (TRBE).
-	  TRBE always needs to be used along with it's corresponding percpu ETE
-	  component. ETE generates trace data which is then captured with TRBE.
-	  Unlike traditional sink devices, TRBE is a CPU feature accessible via
-	  system registers. But it's explicit dependency with trace unit (ETE)
-	  requires it to be plugged in as a coresight sink device.
+	  This driver provides support for Trace Network On Chip (TNOC) component.
+	  TNOC is an interconnect used to collect traces from various subsystems
+	  and transport to a coresight trace sink. It sits in the different
+	  tiles of SOC and aggregates the trace local to the tile and transports
+	  it another tile or to coresight trace sink eventually.
 
 	  To compile this driver as a module, choose M here: the module will be
-	  called coresight-trbe.
+	  called coresight-tnoc.
+
 endif

@@ -10,20 +10,18 @@
  * Following tracepoints are not exported in tracefs and provide a
  * mechanism for vendor modules to hook and extend functionality
  */
-
-#ifdef __GENKSYMS__
-#include <linux/module.h>
-#endif
-
 struct module;
+DECLARE_HOOK(android_vh_free_mod_mem,
+		TP_PROTO(const struct module *mod),
+		TP_ARGS(mod));
 
-DECLARE_HOOK(android_vh_set_module_permit_before_init,
-	TP_PROTO(const struct module *mod),
-	TP_ARGS(mod));
+DECLARE_HOOK(android_vh_set_mod_perm_after_init,
+		TP_PROTO(const struct module *mod),
+		TP_ARGS(mod));
 
-DECLARE_HOOK(android_vh_set_module_permit_after_init,
-	TP_PROTO(const struct module *mod),
-	TP_ARGS(mod));
+DECLARE_HOOK(android_vh_set_mod_perm_before_init,
+		TP_PROTO(const struct module *mod),
+		TP_ARGS(mod));
 
 #endif /* _TRACE_HOOK_MODULE_H */
 /* This part must be outside protection */

@@ -18,12 +18,8 @@ struct wrapfd_listener_operations {
 
 #ifdef CONFIG_ANDROID_WRAPFD
 
-/* Check if the vma is mapping a wrapfd file. */
-bool is_wrapfd_vma(struct vm_area_struct *vma);
-
 /*
- * Get mappable object. Buffer does not have to be owned by the caller
- * but should not have any other owner.
+ * Get mappable object. Caller also gets buffer ownership.
  * Function does not take file references, therefore the caller should
  * ensure the file is stable until wrapfd_put_mappable() is called.
  *
@@ -34,7 +30,7 @@ bool is_wrapfd_vma(struct vm_area_struct *vma);
  * On success returns mappable object. On error returns:
  * -EBADF: file is invalid.
  * -ENODEV: device is invalid.
- * -EINVAL: mappable is invalid.
+ * -EINVAL: buffer is mapped or mappable is NULL.
  * -EBUSY: buffer is owned by another device.
  * -ENOENT: wrap is empty (buffer got freed or moved)
  * -EOPNOTSUPP: wrapfd driver is not enabled
@@ -43,8 +39,7 @@ int wrapfd_get_mappable(struct file *file, struct device *dev,
 			union wrapfd_mappable *mappable);
 
 /*
- * Release mappable object. The caller should have gotten the mappable object
- * by calling wrapfd_get_mappable().
+ * Release mappable object and buffer ownership. Caller should own the buffer.
  * Note that the caller might still keep the buffer mapped. If the buffer
  * is reused or freed then the next wrapfd_get_mappable() call will fail with
  * -ENOENT and the mapping should be invalidated. If wrapfd_get_mappable()
@@ -58,6 +53,7 @@ int wrapfd_get_mappable(struct file *file, struct device *dev,
  * -EBADF: file is invalid.
  * -ENODEV: device is invalid.
  * -EOPNOTSUPP: wrapfd driver is not enabled
+ * -EBUSY: buffer is not owned by the caller.
  * -EINVAL: wrap is empty or mappable is NULL or mappable's contents does not
  *	    match the one passed to wrapfd_get_mappable.
  */
@@ -152,7 +148,7 @@ int wrapfd_del_listener(void *handle);
  * Function does not take file references, therefore the caller should
  * ensure the file is stable until wrapfd_put_ownership() is called.
  *
- * file: wrap file to take ownership of.
+ * file: wrap file to get the mappable object.
  * dev: device requesting the operation.
  *
  * On success returns 0. On error returns:
@@ -168,12 +164,11 @@ int wrapfd_acquire_ownership(struct file *file, struct device *dev);
 /*
  * Release buffer ownership. The caller should own the buffer.
  *
- * file: wrap file to release ownership of.
+ * file: wrap file associated with the mappable object.
  * dev: device requesting the operation.
  *
  * -EBADF: file is invalid.
  * -ENODEV: device is invalid.
- * -EINVAL: buffer is mapped.
  * -EBUSY: buffer is not owned by the caller.
  * -EOPNOTSUPP: wrapfd driver is not enabled
  */
@@ -199,9 +194,10 @@ int empty_wrapfd(struct file *file, struct device *dev);
 bool is_wrapfd_file(struct file *file);
 
 /*
- * Allow other tasks to use the buffer. The caller should own the buffer, and
- * the wrap should not be empty. If guests are already allowed, this is a no-op
- * and returns 0.
+ * Allow other tasks to use the buffer (e.g. via mmap(), llseek(),
+ * WRAPFD_DEV_IOC_LOAD, or forwarded ioctls on the underlying file). The caller
+ * should own the buffer, and the wrap should not be empty. If guests are
+ * already allowed, this is a no-op and returns 0.
  *
  * file: wrap file associated with the mappable object.
  * dev: device requesting the operation.
@@ -216,9 +212,11 @@ bool is_wrapfd_file(struct file *file);
 int wrapfd_allow_guests(struct file *file, struct device *dev);
 
 /*
- * Prohibit other tasks from using the buffer. The caller should own the buffer,
- * and the buffer should not be in use (e.g. mapped). If guests are already
- * prohibited, this is a no-op and returns 0.
+ * Prohibit other tasks from using the buffer (e.g. via mmap(), llseek(),
+ * WRAPFD_DEV_IOC_LOAD, or forwarded ioctls on the underlying file). The caller
+ * should own the buffer, and the buffer should not be in use (e.g. mapped or
+ * undergoing a load or forwarded ioctl). If guests are already prohibited, this
+ * is a no-op and returns 0.
  *
  * file: wrap file associated with the mappable object.
  * dev: device requesting the operation.
@@ -233,11 +231,6 @@ int wrapfd_allow_guests(struct file *file, struct device *dev);
 int wrapfd_prohibit_guests(struct file *file, struct device *dev);
 
 #else /* CONFIG_ANDROID_WRAPFD */
-
-static inline bool is_wrapfd_vma(struct vm_area_struct *vma)
-{
-	return false;
-}
 
 static inline int wrapfd_get_mappable(struct file *file, struct device *dev,
 				      union wrapfd_mappable *mappable)

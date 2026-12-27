@@ -10,15 +10,14 @@
 
 #include <trace/hooks/vendor_hooks.h>
 
-#ifdef __GENKSYMS__
-#include <linux/pm_domain.h>
-#endif
-
 struct generic_pm_domain;
-
 DECLARE_HOOK(android_vh_allow_domain_state,
 	TP_PROTO(struct generic_pm_domain *genpd, uint32_t idx, bool *allow),
 	TP_ARGS(genpd, idx, allow))
+
+DECLARE_HOOK(android_vh_cpu_domain_power_down_ok,
+	TP_PROTO(struct generic_pm_domain *genpd, bool *ret, bool *done),
+	TP_ARGS(genpd, ret, done))
 
 #endif /* _TRACE_HOOK_PM_DOMAIN_H */
 

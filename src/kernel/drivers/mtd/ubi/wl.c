@@ -89,7 +89,6 @@
 #include <linux/crc32.h>
 #include <linux/freezer.h>
 #include <linux/kthread.h>
-#include <linux/delay.h>
 #include "ubi.h"
 #include "wl.h"
 
@@ -166,7 +165,7 @@ static void wl_tree_add(struct ubi_wl_entry *e, struct rb_root *root)
 }
 
 /**
- * wl_tree_destroy - destroy a wear-leveling entry.
+ * wl_entry_destroy - destroy a wear-leveling entry.
  * @ubi: UBI device description object
  * @e: the wear-leveling entry to add
  *
@@ -318,12 +317,14 @@ static void prot_queue_add(struct ubi_device *ubi, struct ubi_wl_entry *e)
  * @ubi: UBI device description object
  * @root: the RB-tree where to look for
  * @diff: maximum possible difference from the smallest erase counter
+ * @pick_max: pick PEB even its erase counter beyonds 'min_ec + @diff'
  *
  * This function looks for a wear leveling entry with erase counter closest to
  * min + @diff, where min is the smallest erase counter.
  */
 static struct ubi_wl_entry *find_wl_entry(struct ubi_device *ubi,
-					  struct rb_root *root, int diff)
+					  struct rb_root *root, int diff,
+					  int pick_max)
 {
 	struct rb_node *p;
 	struct ubi_wl_entry *e;
@@ -337,9 +338,11 @@ static struct ubi_wl_entry *find_wl_entry(struct ubi_device *ubi,
 		struct ubi_wl_entry *e1;
 
 		e1 = rb_entry(p, struct ubi_wl_entry, u.rb);
-		if (e1->ec >= max)
+		if (e1->ec >= max) {
+			if (pick_max)
+				e = e1;
 			p = p->rb_left;
-		else {
+		} else {
 			p = p->rb_right;
 			e = e1;
 		}
@@ -368,12 +371,15 @@ static struct ubi_wl_entry *find_mean_wl_entry(struct ubi_device *ubi,
 	if (last->ec - first->ec < WL_FREE_MAX_DIFF) {
 		e = rb_entry(root->rb_node, struct ubi_wl_entry, u.rb);
 
-		/* If no fastmap has been written and this WL entry can be used
-		 * as anchor PEB, hold it back and return the second best
-		 * WL entry such that fastmap can use the anchor PEB later. */
+		/*
+		 * If no fastmap has been written and fm_anchor is not
+		 * reserved and this WL entry can be used as anchor PEB
+		 * hold it back and return the second best WL entry such
+		 * that fastmap can use the anchor PEB later.
+		 */
 		e = may_reserve_for_fm(ubi, e, root);
 	} else
-		e = find_wl_entry(ubi, root, WL_FREE_MAX_DIFF/2);
+		e = find_wl_entry(ubi, root, WL_FREE_MAX_DIFF/2, 0);
 
 	return e;
 }
@@ -437,14 +443,12 @@ static int prot_queue_del(struct ubi_device *ubi, int pnum)
  * ubi_sync_erase - synchronously erase a physical eraseblock.
  * @ubi: UBI device description object
  * @e: the physical eraseblock to erase
- * @torture: if the physical eraseblock has to be tortured; cleared to zero
- *           once the torture test has completed successfully so that a retry
- *           of the erase does not torture the physical eraseblock again
+ * @torture: if the physical eraseblock has to be tortured
  *
  * This function returns zero in case of success and a negative error code in
  * case of failure.
  */
-int ubi_sync_erase(struct ubi_device *ubi, struct ubi_wl_entry *e, int *torture)
+int ubi_sync_erase(struct ubi_device *ubi, struct ubi_wl_entry *e, int torture)
 {
 	int err;
 	struct ubi_ec_hdr *ec_hdr;
@@ -490,42 +494,6 @@ int ubi_sync_erase(struct ubi_device *ubi, struct ubi_wl_entry *e, int *torture)
 		ubi->max_ec = e->ec;
 	spin_unlock(&ubi->wl_lock);
 
-out_free:
-	kfree(ec_hdr);
-	return err;
-}
-
-int ubi_wl_re_erase_peb(struct ubi_device *ubi, int pnum)
-{
-	int err;
-	struct ubi_wl_entry *e;
-	struct ubi_ec_hdr *ec_hdr;
-
-	spin_lock(&ubi->wl_lock);
-	e = ubi->lookuptbl[pnum];
-	spin_unlock(&ubi->wl_lock);
-
-	dbg_wl("Re-erase PEB %d,  EC %u", e->pnum, e->ec);
-
-	err = self_check_ec(ubi, e->pnum, e->ec);
-	if (err)
-		return -EINVAL;
-
-	ec_hdr = kzalloc(ubi->ec_hdr_alsize, GFP_NOFS);
-	if (!ec_hdr)
-		return -ENOMEM;
-
-	err = ubi_io_sync_erase(ubi, e->pnum, 0);
-	if (err < 0)
-		goto out_free;
-
-	dbg_wl("re-erased PEB %d, EC %u", e->pnum, e->ec);
-
-	ec_hdr->ec = cpu_to_be64(e->ec);
-
-	err = ubi_io_write_ec_hdr(ubi, e->pnum, ec_hdr);
-	if (err)
-		goto out_free;
 out_free:
 	kfree(ec_hdr);
 	return err;
@@ -714,7 +682,11 @@ static int wear_leveling_worker(struct ubi_device *ubi, struct ubi_work *wrk,
 	ubi_assert(!ubi->move_from && !ubi->move_to);
 	ubi_assert(!ubi->move_to_put);
 
+#ifdef CONFIG_MTD_UBI_FASTMAP
+	if (!next_peb_for_wl(ubi, true) ||
+#else
 	if (!ubi->free.rb_node ||
+#endif
 	    (!ubi->used.rb_node && !ubi->scrub.rb_node)) {
 		/*
 		 * No free physical eraseblocks? Well, they must be waiting in
@@ -921,19 +893,9 @@ static int wear_leveling_worker(struct ubi_device *ubi, struct ubi_work *wrk,
 	}
 
 	/* The PEB has been successfully moved */
-	if (scrubbing) {
-		spin_lock(&ubi->wl_lock);
-		if (e1->tagged_scrub_all) {
-			WARN_ON(atomic_read(&ubi->scrub_work_count) <= 0);
-			atomic_dec(&ubi->scrub_work_count);
-			e1->tagged_scrub_all = 0;
-			e2->tagged_scrub_all = 0;
-		} else {
-			ubi_msg(ubi, "scrubbed PEB %d (LEB %d:%d), data moved to PEB %d",
-				e1->pnum, vol_id, lnum, e2->pnum);
-		}
-		spin_unlock(&ubi->wl_lock);
-	}
+	if (scrubbing)
+		ubi_msg(ubi, "scrubbed PEB %d (LEB %d:%d), data moved to PEB %d",
+			e1->pnum, vol_id, lnum, e2->pnum);
 	ubi_free_vid_buf(vidb);
 
 	spin_lock(&ubi->wl_lock);
@@ -1067,8 +1029,6 @@ out_cancel:
 static int ensure_wear_leveling(struct ubi_device *ubi, int nested)
 {
 	int err = 0;
-	struct ubi_wl_entry *e1;
-	struct ubi_wl_entry *e2;
 	struct ubi_work *wrk;
 
 	spin_lock(&ubi->wl_lock);
@@ -1081,6 +1041,13 @@ static int ensure_wear_leveling(struct ubi_device *ubi, int nested)
 	 * WL worker has to be scheduled anyway.
 	 */
 	if (!ubi->scrub.rb_node) {
+#ifdef CONFIG_MTD_UBI_FASTMAP
+		if (!need_wear_leveling(ubi))
+			goto out_unlock;
+#else
+		struct ubi_wl_entry *e1;
+		struct ubi_wl_entry *e2;
+
 		if (!ubi->used.rb_node || !ubi->free.rb_node)
 			/* No physical eraseblocks - no deal */
 			goto out_unlock;
@@ -1092,10 +1059,11 @@ static int ensure_wear_leveling(struct ubi_device *ubi, int nested)
 		 * %UBI_WL_THRESHOLD.
 		 */
 		e1 = rb_entry(rb_first(&ubi->used), struct ubi_wl_entry, u.rb);
-		e2 = find_wl_entry(ubi, &ubi->free, WL_FREE_MAX_DIFF);
+		e2 = find_wl_entry(ubi, &ubi->free, WL_FREE_MAX_DIFF, 0);
 
 		if (!(e2->ec - e1->ec >= UBI_WL_THRESHOLD))
 			goto out_unlock;
+#endif
 		dbg_wl("schedule wear-leveling");
 	} else
 		dbg_wl("schedule scrubbing");
@@ -1145,7 +1113,7 @@ static int __erase_worker(struct ubi_device *ubi, struct ubi_work *wl_wrk)
 	dbg_wl("erase PEB %d EC %d LEB %d:%d",
 	       pnum, e->ec, wl_wrk->vol_id, wl_wrk->lnum);
 
-	err = ubi_sync_erase(ubi, e, &wl_wrk->torture);
+	err = ubi_sync_erase(ubi, e, wl_wrk->torture);
 	if (!err) {
 		spin_lock(&ubi->wl_lock);
 
@@ -1182,8 +1150,7 @@ static int __erase_worker(struct ubi_device *ubi, struct ubi_work *wl_wrk)
 		int err1;
 
 		/* Re-schedule the LEB for erasure */
-		err1 = schedule_erase(ubi, e, vol_id, lnum, wl_wrk->torture,
-				      true);
+		err1 = schedule_erase(ubi, e, vol_id, lnum, 0, true);
 		if (err1) {
 			spin_lock(&ubi->wl_lock);
 			wl_entry_destroy(ubi, e);
@@ -1324,7 +1291,6 @@ retry:
 		up_read(&ubi->fm_protect);
 		return 0;
 	}
-	e->sqnum = UBI_UNKNOWN;
 	if (e == ubi->move_from) {
 		/*
 		 * User is putting the physical eraseblock which was selected to
@@ -1361,20 +1327,6 @@ retry:
 		} else if (in_wl_tree(e, &ubi->scrub)) {
 			self_check_in_wl_tree(ubi, e, &ubi->scrub);
 			rb_erase(&e->u.rb, &ubi->scrub);
-
-			/*
-			 * Since this PEB has been put we dont need to worry
-			 * about it anymore
-			 */
-			if (e->tagged_scrub_all) {
-				int wrk_count;
-
-				wrk_count = atomic_read(&ubi->scrub_work_count);
-				WARN_ON(wrk_count <= 0);
-
-				atomic_dec(&ubi->scrub_work_count);
-				e->tagged_scrub_all = 0;
-			}
 		} else if (in_wl_tree(e, &ubi->erroneous)) {
 			self_check_in_wl_tree(ubi, e, &ubi->erroneous);
 			rb_erase(&e->u.rb, &ubi->erroneous);
@@ -1404,197 +1356,6 @@ retry:
 
 	up_read(&ubi->fm_protect);
 	return err;
-}
-
-/**
- * ubi_wl_scrub_get_min_sqnum - Return the minimum sqnum of the used/pq/scrub.
- * @ubi: UBI device description object
- *
- * This function returns the minimum sqnum of the PEB that are currently in use.
- *
- * Return the min sqnum if there are any used PEB's otherwise return ~(0)
- *
- */
-unsigned long long ubi_wl_scrub_get_min_sqnum(struct ubi_device *ubi)
-{
-	int i;
-	struct ubi_wl_entry *e, *tmp;
-	struct rb_node *node;
-	unsigned long long min_sqnum = ~0;
-
-	spin_lock(&ubi->wl_lock);
-
-	/* Go through the pq list */
-	for (i = 0; i < UBI_PROT_QUEUE_LEN; ++i) {
-		list_for_each_entry_safe(e, tmp, &ubi->pq[i], u.list) {
-			if (e->sqnum < min_sqnum)
-				min_sqnum = e->sqnum;
-		}
-	}
-
-	/* Go through used PEB tree */
-	for (node = rb_first(&ubi->used); node; node = rb_next(node)) {
-		e = rb_entry(node, struct ubi_wl_entry, u.rb);
-		self_check_in_wl_tree(ubi, e, &ubi->used);
-		if (e->sqnum < min_sqnum)
-			min_sqnum = e->sqnum;
-	}
-	/* Go through scrub PEB tree */
-	for (node = rb_first(&ubi->scrub); node; node = rb_next(node)) {
-		e = rb_entry(node, struct ubi_wl_entry, u.rb);
-		self_check_in_wl_tree(ubi, e, &ubi->scrub);
-		if (e->sqnum < min_sqnum)
-			min_sqnum = e->sqnum;
-	}
-	spin_unlock(&ubi->wl_lock);
-	return min_sqnum;
-}
-
-/**
- * ubi_wl_update_peb_sqnum - Update the vol hdr sqnum of the PEB.
- * @pnum: The PEB number.
- * @vid_hdr: The vol hdr being written to the PEB.
- *
- */
-void ubi_wl_update_peb_sqnum(struct ubi_device *ubi, int pnum,
-				struct ubi_vid_hdr *vid_hdr)
-{
-	struct ubi_wl_entry *e;
-
-	spin_lock(&ubi->wl_lock);
-	e = ubi->lookuptbl[pnum];
-	e->sqnum = be64_to_cpu(vid_hdr->sqnum);
-	e->tagged_scrub_all = 0;
-	spin_unlock(&ubi->wl_lock);
-}
-
-static int is_ubi_readonly(struct ubi_device *ubi)
-{
-	int is_readonly = 0;
-
-	spin_lock(&ubi->wl_lock);
-	if (ubi->ro_mode || !ubi->thread_enabled ||
-	    ubi_dbg_is_bgt_disabled(ubi))
-		is_readonly = 1;
-	spin_unlock(&ubi->wl_lock);
-
-	return is_readonly;
-}
-
-/**
- * ubi_wl_scan_all - Scan all PEB's
- * @ubi: UBI device description object
- * @scrub_sqnum: The max seqnum of the PEB to scrub from the used/pq lists
- *
- * This function schedules all device PEBs for scrubbing if the sqnum of the
- * vol hdr is less than the sqnum in the trigger.
- *
- * Return 0 in case of success, (negative) error code otherwise
- *
- */
-ssize_t ubi_wl_scrub_all(struct ubi_device *ubi, unsigned long long scrub_sqnum)
-{
-	struct rb_node *node;
-	struct ubi_wl_entry *e, *tmp;
-	int scrub_count = 0;
-	int total_scrub_count = 0;
-	int err, i;
-
-	if (!ubi->lookuptbl) {
-		ubi_err(ubi, "lookuptbl is null");
-		return -ENOENT;
-	}
-
-	if (is_ubi_readonly(ubi)) {
-		ubi_err(ubi, "Cannot *Initiate* scrub:background thread disabled or readonly!");
-		return -EROFS;
-	}
-
-	/* Wait for all currently running work to be done! */
-	down_write(&ubi->work_sem);
-	spin_lock(&ubi->wl_lock);
-	ubi_msg(ubi, "Scrub triggered sqnum = %llu!", scrub_sqnum);
-
-	if (ubi->scrub_in_progress) {
-		ubi_err(ubi, "Scrub already in progress, ignoring the trigger");
-		spin_unlock(&ubi->wl_lock);
-		up_write(&ubi->work_sem); /* Allow new work to start. */
-		return -EBUSY;
-	}
-	ubi->scrub_in_progress = true;
-
-	/* Go through scrub PEB tree and count pending */
-	for (node = rb_first(&ubi->scrub); node; node = rb_next(node)) {
-		e = rb_entry(node, struct ubi_wl_entry, u.rb);
-		self_check_in_wl_tree(ubi, e, &ubi->scrub);
-		e->tagged_scrub_all = 1;
-		total_scrub_count++;
-	}
-
-	/* Move all used pebs to scrub tree */
-	node = rb_first(&ubi->used);
-	while (node != NULL) {
-		e = rb_entry(node, struct ubi_wl_entry, u.rb);
-		self_check_in_wl_tree(ubi, e, &ubi->used);
-		node = rb_next(node);
-
-		if (e->sqnum > scrub_sqnum)
-			continue;
-		rb_erase(&e->u.rb, &ubi->used);
-		wl_tree_add(e, &ubi->scrub);
-		e->tagged_scrub_all = 1;
-		scrub_count++;
-		total_scrub_count++;
-	}
-
-	/* Move all protected pebs to scrub tree */
-	for (i = 0; i < UBI_PROT_QUEUE_LEN; ++i) {
-		list_for_each_entry_safe(e, tmp, &ubi->pq[i], u.list) {
-
-			if (e->sqnum > scrub_sqnum)
-				continue;
-
-			list_del(&e->u.list);
-			wl_tree_add(e, &ubi->scrub);
-			e->tagged_scrub_all = 1;
-			scrub_count++;
-			total_scrub_count++;
-		}
-	}
-
-	atomic_set(&ubi->scrub_work_count, total_scrub_count);
-	spin_unlock(&ubi->wl_lock);
-	up_write(&ubi->work_sem); /* Allow new work to start. */
-
-	/*
-	 * Technically scrubbing is the same as wear-leveling, so it is done
-	 * by the WL worker.
-	 */
-	err = ensure_wear_leveling(ubi, 0);
-	if (err) {
-		ubi_err(ubi, "Failed to start the WL worker err =%d", err);
-		return err;
-	}
-	ubi_msg(ubi, "Scheduled %d PEB's for scrubbing!", scrub_count);
-	ubi_msg(ubi, "Total PEB's for scrub = %d", total_scrub_count);
-
-	/* Wait for scrub to finish */
-	while (atomic_read(&ubi->scrub_work_count) > 0) {
-		/* Poll every second to check if the scrub work is done */
-		msleep(1000);
-
-		if (is_ubi_readonly(ubi)) {
-			ubi_err(ubi, "Cannot *Complete* scrub:background thread disabled or readonly!");
-			return -EROFS;
-		}
-		wake_up_process(ubi->bgt_thread);
-	}
-
-	spin_lock(&ubi->wl_lock);
-	ubi->scrub_in_progress = false;
-	spin_unlock(&ubi->wl_lock);
-	ubi_msg(ubi, "Done scrubbing %d PEB's!", scrub_count);
-	return 0;
 }
 
 /**
@@ -1741,7 +1502,7 @@ static bool scrub_possible(struct ubi_device *ubi, struct ubi_wl_entry *e)
  * ubi_bitflip_check - Check an eraseblock for bitflips and scrub it if needed.
  * @ubi: UBI device description object
  * @pnum: the physical eraseblock to schedule
- * @force: dont't read the block, assume bitflips happened and take action.
+ * @force: don't read the block, assume bitflips happened and take action.
  *
  * This function reads the given eraseblock and checks if bitflips occured.
  * In case of bitflips, the eraseblock is scheduled for scrubbing.
@@ -1996,7 +1757,7 @@ static void shutdown_work(struct ubi_device *ubi)
 static int erase_aeb(struct ubi_device *ubi, struct ubi_ainf_peb *aeb, bool sync)
 {
 	struct ubi_wl_entry *e;
-	int err, torture = 0;
+	int err;
 
 	e = kmem_cache_alloc(ubi_wl_entry_slab, GFP_KERNEL);
 	if (!e)
@@ -2007,7 +1768,7 @@ static int erase_aeb(struct ubi_device *ubi, struct ubi_ainf_peb *aeb, bool sync
 	ubi->lookuptbl[e->pnum] = e;
 
 	if (sync) {
-		err = ubi_sync_erase(ubi, e, &torture);
+		err = ubi_sync_erase(ubi, e, false);
 		if (err)
 			goto out_free;
 
@@ -2050,8 +1811,7 @@ int ubi_wl_init(struct ubi_device *ubi, struct ubi_attach_info *ai)
 	ubi->max_ec = ai->max_ec;
 	INIT_LIST_HEAD(&ubi->works);
 
-	scnprintf(ubi->bgt_name, sizeof(UBI_BGT_NAME_PATTERN)+2,
-				UBI_BGT_NAME_PATTERN, ubi->ubi_num);
+	sprintf(ubi->bgt_name, UBI_BGT_NAME_PATTERN, ubi->ubi_num);
 
 	err = -ENOMEM;
 	ubi->lookuptbl = kcalloc(ubi->peb_count, sizeof(void *), GFP_KERNEL);
@@ -2084,8 +1844,6 @@ int ubi_wl_init(struct ubi_device *ubi, struct ubi_attach_info *ai)
 
 		e->pnum = aeb->pnum;
 		e->ec = aeb->ec;
-		e->tagged_scrub_all = 0;
-		e->sqnum = aeb->sqnum;
 		ubi_assert(e->ec >= 0);
 
 		wl_tree_add(e, &ubi->free);
@@ -2108,8 +1866,6 @@ int ubi_wl_init(struct ubi_device *ubi, struct ubi_attach_info *ai)
 
 			e->pnum = aeb->pnum;
 			e->ec = aeb->ec;
-			e->tagged_scrub_all = 0;
-			e->sqnum = aeb->sqnum;
 			ubi->lookuptbl[e->pnum] = e;
 
 			if (!aeb->scrub) {
@@ -2194,7 +1950,6 @@ int ubi_wl_init(struct ubi_device *ubi, struct ubi_attach_info *ai)
 	if (!ubi->ro_mode && !ubi->fm_disabled)
 		ubi_ensure_anchor_pebs(ubi);
 #endif
-	ubi->wl_is_inited = 1;
 	return 0;
 
 out_free:
@@ -2335,7 +2090,7 @@ static struct ubi_wl_entry *get_peb_for_wl(struct ubi_device *ubi)
 {
 	struct ubi_wl_entry *e;
 
-	e = find_wl_entry(ubi, &ubi->free, WL_FREE_MAX_DIFF);
+	e = find_wl_entry(ubi, &ubi->free, WL_FREE_MAX_DIFF, 0);
 	self_check_in_wl_tree(ubi, e, &ubi->free);
 	ubi->free_count--;
 	ubi_assert(ubi->free_count >= 0);

@@ -675,6 +675,9 @@ static int adv748x_parse_dt(struct adv748x_state *state)
 			continue;
 		}
 
+		of_node_get(ep_np);
+		state->endpoints[ep.port] = ep_np;
+
 		/*
 		 * At least one input endpoint and one output endpoint shall
 		 * be defined.
@@ -686,13 +689,8 @@ static int adv748x_parse_dt(struct adv748x_state *state)
 
 		/* Store number of CSI-2 lanes used for TXA and TXB. */
 		ret = adv748x_parse_csi2_lanes(state, ep.port, ep_np);
-		if (ret) {
-			of_node_put(ep_np);
+		if (ret)
 			return ret;
-		}
-
-		of_node_get(ep_np);
-		state->endpoints[ep.port] = ep_np;
 	}
 
 	return in_found && out_found ? 0 : -ENODEV;
@@ -741,7 +739,7 @@ static int adv748x_probe(struct i2c_client *client)
 	ret = adv748x_parse_dt(state);
 	if (ret) {
 		adv_err(state, "Failed to parse device tree");
-		goto err_cleanup_dt;
+		goto err_free_mutex;
 	}
 
 	/* Configure IO Regmap region */
@@ -811,12 +809,13 @@ err_cleanup_clients:
 	adv748x_unregister_clients(state);
 err_cleanup_dt:
 	adv748x_dt_cleanup(state);
+err_free_mutex:
 	mutex_destroy(&state->mutex);
 
 	return ret;
 }
 
-static int adv748x_remove(struct i2c_client *client)
+static void adv748x_remove(struct i2c_client *client)
 {
 	struct adv748x_state *state = i2c_get_clientdata(client);
 
@@ -829,8 +828,6 @@ static int adv748x_remove(struct i2c_client *client)
 	adv748x_unregister_clients(state);
 	adv748x_dt_cleanup(state);
 	mutex_destroy(&state->mutex);
-
-	return 0;
 }
 
 static const struct of_device_id adv748x_of_table[] = {
@@ -850,7 +847,7 @@ static struct i2c_driver adv748x_driver = {
 		.of_match_table = adv748x_of_table,
 		.pm = &adv748x_pm_ops,
 	},
-	.probe_new = adv748x_probe,
+	.probe = adv748x_probe,
 	.remove = adv748x_remove,
 };
 

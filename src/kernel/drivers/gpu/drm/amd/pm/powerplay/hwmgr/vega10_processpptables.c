@@ -23,7 +23,6 @@
 #include <linux/module.h>
 #include <linux/pci.h>
 #include <linux/slab.h>
-#include <linux/fb.h>
 
 #include "vega10_processpptables.h"
 #include "ppatomfwctrl.h"
@@ -64,17 +63,14 @@ static const void *get_powerplay_table(struct pp_hwmgr *hwmgr)
 	return table_address;
 }
 
-static int get_vega10_state_array(struct pp_hwmgr *hwmgr,
-	const ATOM_Vega10_POWERPLAYTABLE *powerplay_table,
-	const ATOM_Vega10_State_Array **state_array)
+static int check_powerplay_tables(
+		struct pp_hwmgr *hwmgr,
+		const ATOM_Vega10_POWERPLAYTABLE *powerplay_table)
 {
 	const ATOM_Vega10_State_Array *state_arrays;
-	u16 state_array_offset;
-	size_t state_array_size;
-	size_t table_size = hwmgr->soft_pp_table_size;
 
-	PP_ASSERT_WITH_CODE((table_size >= sizeof(*powerplay_table)),
-			    "Invalid PowerPlay Table!", return -1);
+	state_arrays = (ATOM_Vega10_State_Array *)(((unsigned long)powerplay_table) +
+		le16_to_cpu(powerplay_table->usStateArrayOffset));
 
 	PP_ASSERT_WITH_CODE((powerplay_table->sHeader.format_revision >=
 			ATOM_Vega10_TABLE_REVISION_VEGA10),
@@ -83,32 +79,10 @@ static int get_vega10_state_array(struct pp_hwmgr *hwmgr,
 		"State table is not set!", return -1);
 	PP_ASSERT_WITH_CODE(powerplay_table->sHeader.structuresize > 0,
 		"Invalid PowerPlay Table!", return -1);
-
-	state_array_offset = le16_to_cpu(powerplay_table->usStateArrayOffset);
-	PP_ASSERT_WITH_CODE((state_array_offset <=
-			     table_size - sizeof(*state_arrays)),
-			    "Invalid PowerPlay Table!", return -1);
-
-	state_arrays = (ATOM_Vega10_State_Array *)(((unsigned long)powerplay_table) +
-		state_array_offset);
 	PP_ASSERT_WITH_CODE(state_arrays->ucNumEntries > 0,
 		"Invalid PowerPlay Table!", return -1);
 
-	state_array_size = struct_size(state_arrays, states, state_arrays->ucNumEntries);
-	PP_ASSERT_WITH_CODE((state_array_size <= table_size - state_array_offset),
-			    "Invalid PowerPlay Table!", return -1);
-
-	*state_array = state_arrays;
-
 	return 0;
-}
-
-static int check_powerplay_tables(struct pp_hwmgr *hwmgr,
-	const ATOM_Vega10_POWERPLAYTABLE *powerplay_table)
-{
-	const ATOM_Vega10_State_Array *state_arrays;
-
-	return get_vega10_state_array(hwmgr, powerplay_table, &state_arrays);
 }
 
 static int set_platform_caps(struct pp_hwmgr *hwmgr, uint32_t powerplay_caps)
@@ -398,9 +372,9 @@ static int get_mm_clock_voltage_table(
 	return 0;
 }
 
-static void get_scl_sda_value(uint8_t line, uint8_t *scl, uint8_t* sda)
+static void get_scl_sda_value(uint8_t line, uint8_t *scl, uint8_t *sda)
 {
-	switch(line){
+	switch (line) {
 	case Vega10_I2CLineID_DDC1:
 		*scl = Vega10_I2C_DDC1CLK;
 		*sda = Vega10_I2C_DDC1DATA;
@@ -980,7 +954,7 @@ static int init_powerplay_extended_tables(
 	if (!result && powerplay_table->usPixclkDependencyTableOffset)
 		result = get_pix_clk_voltage_dependency_table(hwmgr,
 				&pp_table_info->vdd_dep_on_pixclk,
-				(const ATOM_Vega10_PIXCLK_Dependency_Table*)
+				(const ATOM_Vega10_PIXCLK_Dependency_Table *)
 				pixclk_dep_table);
 
 	if (!result && powerplay_table->usPhyClkDependencyTableOffset)
@@ -1275,14 +1249,15 @@ int vega10_get_number_of_powerplay_table_entries(struct pp_hwmgr *hwmgr)
 {
 	const ATOM_Vega10_State_Array *state_arrays;
 	const ATOM_Vega10_POWERPLAYTABLE *pp_table = get_powerplay_table(hwmgr);
-	int result;
 
 	PP_ASSERT_WITH_CODE((pp_table != NULL),
 			"Missing PowerPlay Table!", return -1);
+	PP_ASSERT_WITH_CODE((pp_table->sHeader.format_revision >=
+			ATOM_Vega10_TABLE_REVISION_VEGA10),
+			"Incorrect PowerPlay table revision!", return -1);
 
-	result = get_vega10_state_array(hwmgr, pp_table, &state_arrays);
-	PP_ASSERT_WITH_CODE((result == 0),
-			    "Invalid PowerPlay Table State Array.", return result);
+	state_arrays = (ATOM_Vega10_State_Array *)(((unsigned long)pp_table) +
+			le16_to_cpu(pp_table->usStateArrayOffset));
 
 	return (uint32_t)(state_arrays->ucNumEntries);
 }
@@ -1333,11 +1308,17 @@ int vega10_get_powerplay_table_entry(struct pp_hwmgr *hwmgr,
 
 	if (pp_table->sHeader.format_revision >=
 			ATOM_Vega10_TABLE_REVISION_VEGA10) {
-		result = get_vega10_state_array(hwmgr, pp_table, &state_arrays);
-		PP_ASSERT_WITH_CODE((result == 0),
+		state_arrays = (ATOM_Vega10_State_Array *)
+				(((unsigned long)pp_table) +
+				le16_to_cpu(pp_table->usStateArrayOffset));
+
+		PP_ASSERT_WITH_CODE(pp_table->usStateArrayOffset > 0,
+				"Invalid PowerPlay Table State Array Offset.",
+				return -1);
+		PP_ASSERT_WITH_CODE(state_arrays->ucNumEntries > 0,
 				"Invalid PowerPlay Table State Array.",
-				return result);
-		PP_ASSERT_WITH_CODE((entry_index < state_arrays->ucNumEntries),
+				return -1);
+		PP_ASSERT_WITH_CODE((entry_index <= state_arrays->ucNumEntries),
 				"Invalid PowerPlay Table State Array Entry.",
 				return -1);
 
@@ -1379,3 +1360,4 @@ int vega10_baco_set_cap(struct pp_hwmgr *hwmgr)
 			PHM_PlatformCaps_BACO);
 	return result;
 }
+

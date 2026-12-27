@@ -87,6 +87,7 @@ struct bow_context {
 	struct mutex ranges_lock; /* Hold to access this struct and/or ranges */
 	struct rb_root ranges;
 	struct dm_kobject_holder kobj_holder;	/* for sysfs attributes */
+	struct mutex state_lock;
 	atomic_t state; /* One of the enum state values above */
 	u64 trims_total;
 	struct log_sector *log_sector;
@@ -94,13 +95,13 @@ struct bow_context {
 	bool forward_trims;
 };
 
-sector_t range_top(struct bow_range *br)
+static sector_t range_top(struct bow_range *br)
 {
 	return container_of(rb_next(&br->node), struct bow_range, node)
 		->sector;
 }
 
-u64 range_size(struct bow_range *br)
+static u64 range_size(struct bow_range *br)
 {
 	return (range_top(br) - br->sector) * SECTOR_SIZE;
 }
@@ -145,8 +146,8 @@ static struct bow_range *find_first_overlapping_range(struct rb_root *ranges,
 	return br;
 }
 
-void add_before(struct rb_root *ranges, struct bow_range *new_br,
-		struct bow_range *existing)
+static void add_before(struct rb_root *ranges, struct bow_range *new_br,
+		       struct bow_range *existing)
 {
 	struct rb_node *parent = &(existing->node);
 	struct rb_node **link = &(parent->rb_left);
@@ -526,6 +527,12 @@ static ssize_t state_store(struct kobject *kobj, struct kobj_attribute *attr,
 		return -EINVAL;
 	}
 
+	/* Block new writes until state change is complete. */
+	mutex_lock(&bc->state_lock);
+
+	/* Flush any already-queued writes before the state change. */
+	flush_workqueue(bc->workqueue);
+
 	mutex_lock(&bc->ranges_lock);
 	original_state = atomic_read(&bc->state);
 	if (state != original_state + 1) {
@@ -561,6 +568,8 @@ static ssize_t state_store(struct kobject *kobj, struct kobj_attribute *attr,
 
 bad:
 	mutex_unlock(&bc->ranges_lock);
+	mutex_unlock(&bc->state_lock);
+
 	return ret;
 }
 
@@ -586,10 +595,11 @@ static struct attribute *bow_attrs[] = {
 	&attr_free.attr,
 	NULL
 };
+ATTRIBUTE_GROUPS(bow);
 
 static struct kobj_type bow_ktype = {
 	.sysfs_ops = &kobj_sysfs_ops,
-	.default_attrs = bow_attrs,
+	.default_groups = bow_groups,
 	.release = dm_kobject_release
 };
 
@@ -710,7 +720,6 @@ static int dm_bow_ctr(struct dm_target *ti, unsigned int argc, char **argv)
 
 	ti->num_flush_bios = 1;
 	ti->num_discard_bios = 1;
-	ti->num_write_same_bios = 1;
 	ti->private = bc;
 
 	ret = dm_get_device(ti, argv[0], dm_table_get_mode(ti->table),
@@ -736,10 +745,11 @@ static int dm_bow_ctr(struct dm_target *ti, unsigned int argc, char **argv)
 	}
 
 	init_completion(&bc->kobj_holder.completion);
+	mutex_init(&bc->state_lock);
 	mutex_init(&bc->ranges_lock);
 	bc->ranges = RB_ROOT;
 	bc->bufio = dm_bufio_client_create(bc->dev->bdev, bc->block_size, 1, 0,
-					   NULL, NULL);
+					   NULL, NULL, 0);
 	if (IS_ERR(bc->bufio)) {
 		ti->error = "Cannot initialize dm-bufio";
 		ret = PTR_ERR(bc->bufio);
@@ -792,7 +802,7 @@ bad:
 	return ret;
 }
 
-void dm_bow_resume(struct dm_target *ti)
+static void dm_bow_resume(struct dm_target *ti)
 {
 	struct mapped_device *md = dm_table_get_md(ti->table);
 	struct bow_context *bc = ti->private;
@@ -1000,10 +1010,10 @@ static int handle_sector0(struct bow_context *bc, struct bio *bio)
 	int ret = DM_MAPIO_REMAPPED;
 
 	if (bio->bi_iter.bi_size > bc->block_size) {
-		struct bio *split = bio_split(bio,
-					      bc->block_size >> SECTOR_SHIFT,
-					      GFP_NOIO,
-					      &fs_bio_set);
+		struct bio * split = bio_split(bio,
+					       bc->block_size >> SECTOR_SHIFT,
+					       GFP_NOIO,
+					       &fs_bio_set);
 		if (!split) {
 			DMERR("Failed to split bio");
 			bio->bi_status = BLK_STS_RESOURCE;
@@ -1102,7 +1112,7 @@ static int remove_trim(struct bow_context *bc, struct bio *bio)
 	return DM_MAPIO_REMAPPED;
 }
 
-int remap_unless_illegal_trim(struct bow_context *bc, struct bio *bio)
+static int remap_unless_illegal_trim(struct bow_context *bc, struct bio *bio)
 {
 	if (!bc->forward_trims && bio_op(bio) == REQ_OP_DISCARD) {
 		bio->bi_status = BLK_STS_NOTSUPP;
@@ -1121,11 +1131,23 @@ static int dm_bow_map(struct dm_target *ti, struct bio *bio)
 	int ret = DM_MAPIO_REMAPPED;
 	struct bow_context *bc = ti->private;
 
+	/* Fast path when already committed or when performing a read. */
+
 	if (likely(bc->state.counter == COMMITTED))
 		return remap_unless_illegal_trim(bc, bio);
 
 	if (bio_data_dir(bio) == READ && bio->bi_iter.bi_sector != 0)
 		return remap_unless_illegal_trim(bc, bio);
+
+	if (bio->bi_iter.bi_size == 0)
+		return remap_unless_illegal_trim(bc, bio);
+
+	/*
+	 * Fall back to the slower path when we may be in TRIM/CHECKPOINT.
+	 * Operations must wait for any pending state changes to complete.
+	 */
+
+	mutex_lock(&bc->state_lock);
 
 	if (atomic_read(&bc->state) != COMMITTED) {
 		enum state state;
@@ -1137,20 +1159,28 @@ static int dm_bow_map(struct dm_target *ti, struct bio *bio)
 				ret = add_trim(bc, bio);
 			else if (bio_data_dir(bio) == WRITE)
 				ret = remove_trim(bc, bio);
-			else
-				/* pass-through */;
+			/* else pass-through */
 		} else if (state == CHECKPOINT) {
 			if (bio->bi_iter.bi_sector == 0)
 				ret = handle_sector0(bc, bio);
-			else if (bio_data_dir(bio) == WRITE)
+			else if (bio_op(bio) == REQ_OP_DISCARD) {
+				/*
+				 * Ignore discard requests in CHECKPOINT state.
+				 * Passing them through would physically erase data that we
+				 * are trying to protect, creating a state mismatch.
+				 * We complete the bio with success and stop processing.
+				 */
+				bio_endio(bio);
+				ret = DM_MAPIO_SUBMITTED;
+			} else if (bio_data_dir(bio) == WRITE)
 				ret = queue_write(bc, bio);
-			else
-				/* pass-through */;
-		} else {
-			/* pass-through */
+			/* else pass-through */
 		}
+		/* else pass-through */
 		mutex_unlock(&bc->ranges_lock);
 	}
+
+	mutex_unlock(&bc->state_lock);
 
 	if (ret == DM_MAPIO_REMAPPED)
 		return remap_unless_illegal_trim(bc, bio);
@@ -1262,14 +1292,17 @@ static void dm_bow_status(struct dm_target *ti, status_type_t type,
 	}
 }
 
-int dm_bow_prepare_ioctl(struct dm_target *ti, struct block_device **bdev)
+static int dm_bow_prepare_ioctl(struct dm_target *ti,
+				struct block_device **bdev,
+				unsigned int cmd, unsigned long arg,
+				bool *forward)
 {
 	struct bow_context *bc = ti->private;
 	struct dm_dev *dev = bc->dev;
 
 	*bdev = dev->bdev;
 	/* Only pass ioctls through if the device sizes match exactly. */
-	return ti->len != i_size_read(dev->bdev->bd_inode) >> SECTOR_SHIFT;
+	return ti->len != bdev_nr_sectors(dev->bdev);
 }
 
 static int dm_bow_iterate_devices(struct dm_target *ti,
@@ -1295,7 +1328,7 @@ static struct target_type bow_target = {
 	.io_hints = dm_bow_io_hints,
 };
 
-int __init dm_bow_init(void)
+static int __init dm_bow_init(void)
 {
 	int r = dm_register_target(&bow_target);
 
@@ -1304,7 +1337,7 @@ int __init dm_bow_init(void)
 	return r;
 }
 
-void dm_bow_exit(void)
+static void dm_bow_exit(void)
 {
 	dm_unregister_target(&bow_target);
 }

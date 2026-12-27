@@ -22,7 +22,7 @@
 
 /* Amount of time required to hold charge to blow fuse in micro-seconds */
 #define QFPROM_FUSE_BLOW_POLL_US	100
-#define QFPROM_FUSE_BLOW_TIMEOUT_US	1000
+#define QFPROM_FUSE_BLOW_TIMEOUT_US	10000
 
 #define QFPROM_BLOW_STATUS_OFFSET	0x048
 #define QFPROM_BLOW_STATUS_BUSY		0x1
@@ -125,37 +125,6 @@ static const struct qfprom_soc_compatible_data sc7280_qfprom = {
 	.nkeepout = ARRAY_SIZE(sc7280_qfprom_keepout)
 };
 
-static const struct nvmem_keepout crow_qfprom_keepout[] = {
-	{.start = 0x20, .end = 0x24},
-	{.start = 0x28, .end = 0x30},
-	{.start = 0x34, .end = 0x40},
-	{.start = 0x58, .end = 0x60},
-	{.start = 0x68, .end = 0x70},
-	{.start = 0x78, .end = 0x80},
-	{.start = 0x90, .end = 0x100},
-	{.start = 0x140, .end = 0x200},
-	{.start = 0x240, .end = 0x300},
-	{.start = 0x328, .end = 0x400},
-	{.start = 0x470, .end = 0x500},
-	{.start = 0x550, .end = 0x600},
-	{.start = 0x608, .end = 0x610},
-	{.start = 0x618, .end = 0x630},
-	{.start = 0x638, .end = 0x700},
-	{.start = 0x738, .end = 0x73c},
-	{.start = 0x748, .end = 0x770},
-	{.start = 0x7f8, .end = 0x800},
-	{.start = 0x888, .end = 0xa00},
-	{.start = 0xa40, .end = 0xb00},
-	{.start = 0xb08, .end = 0xb10},
-	{.start = 0xc7c, .end = 0x1000}
-};
-
-static const struct qfprom_soc_compatible_data crow_qfprom = {
-	 .keepout = crow_qfprom_keepout,
-	 .nkeepout = ARRAY_SIZE(crow_qfprom_keepout)
-};
-
-
 /**
  * qfprom_disable_fuse_blowing() - Undo enabling of fuse blowing.
  * @priv: Our driver data.
@@ -248,9 +217,8 @@ static int qfprom_enable_fuse_blowing(const struct qfprom_priv *priv,
 		goto err_clk_rate_set;
 	}
 
-	ret = pm_runtime_get_sync(priv->dev);
+	ret = pm_runtime_resume_and_get(priv->dev);
 	if (ret < 0) {
-		pm_runtime_put_noidle(priv->dev);
 		dev_err(priv->dev, "Failed to enable power-domain\n");
 		goto err_reg_enable;
 	}
@@ -275,7 +243,7 @@ err_clk_prepared:
 }
 
 /**
- * qfprom_efuse_reg_write() - Write to fuses.
+ * qfprom_reg_write() - Write to fuses.
  * @context: Our driver data.
  * @reg:     The offset to write at.
  * @_val:    Pointer to data to write.
@@ -353,30 +321,30 @@ static int qfprom_reg_read(void *context,
 			unsigned int reg, void *_val, size_t bytes)
 {
 	struct qfprom_priv *priv = context;
-	u8 *val = _val;
-	int buf_start, buf_end, index, i = 0;
+	u32 *val = _val;
 	void __iomem *base = priv->qfpcorrected;
-	char *buffer = NULL;
-	u32 read_val;
+	int words = DIV_ROUND_UP(bytes, sizeof(u32));
+	int i;
 
 	if (read_raw_data && priv->qfpraw)
 		base = priv->qfpraw;
-	buf_start = ALIGN_DOWN(reg, 4);
-	buf_end = ALIGN(reg + bytes, 4);
-	buffer = kzalloc(buf_end - buf_start, GFP_KERNEL);
-	if (!buffer) {
-		pr_err("memory allocation failed in %s\n", __func__);
-		return -ENOMEM;
-	}
 
-	for (index = buf_start; index < buf_end; index += 4, i += 4) {
-		read_val = readl_relaxed(base + index);
-		memcpy(buffer + i, &read_val, 4);
-	}
+	for (i = 0; i < words; i++)
+		*val++ = readl(base + reg + i * sizeof(u32));
 
-	memcpy(val, buffer + reg % 4, bytes);
-	kfree(buffer);
 	return 0;
+}
+
+/* Align reads to word boundary */
+static void qfprom_fixup_dt_cell_info(struct nvmem_device *nvmem,
+				      struct nvmem_cell_info *cell)
+{
+	unsigned int byte_offset = cell->offset % sizeof(u32);
+
+	cell->bit_offset += byte_offset * BITS_PER_BYTE;
+	cell->offset -= byte_offset;
+	if (byte_offset && !cell->nbits)
+		cell->nbits = cell->bytes * BITS_PER_BYTE;
 }
 
 static void qfprom_runtime_disable(void *data)
@@ -402,10 +370,12 @@ static int qfprom_probe(struct platform_device *pdev)
 {
 	struct nvmem_config econfig = {
 		.name = "qfprom",
-		.stride = 1,
-		.word_size = 1,
+		.add_legacy_fixed_of_cells = true,
+		.stride = 4,
+		.word_size = 4,
 		.id = NVMEM_DEVID_AUTO,
 		.reg_read = qfprom_reg_read,
+		.fixup_dt_cell_info = qfprom_fixup_dt_cell_info,
 	};
 	struct device *dev = &pdev->dev;
 	struct resource *res;
@@ -419,8 +389,7 @@ static int qfprom_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	/* The corrected section is always provided */
-	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-	priv->qfpcorrected = devm_ioremap_resource(dev, res);
+	priv->qfpcorrected = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
 	if (IS_ERR(priv->qfpcorrected))
 		return PTR_ERR(priv->qfpcorrected);
 
@@ -447,12 +416,10 @@ static int qfprom_probe(struct platform_device *pdev)
 		priv->qfpraw = devm_ioremap_resource(dev, res);
 		if (IS_ERR(priv->qfpraw))
 			return PTR_ERR(priv->qfpraw);
-		res = platform_get_resource(pdev, IORESOURCE_MEM, 2);
-		priv->qfpconf = devm_ioremap_resource(dev, res);
+		priv->qfpconf = devm_platform_ioremap_resource(pdev, 2);
 		if (IS_ERR(priv->qfpconf))
 			return PTR_ERR(priv->qfpconf);
-		res = platform_get_resource(pdev, IORESOURCE_MEM, 3);
-		priv->qfpsecurity = devm_ioremap_resource(dev, res);
+		priv->qfpsecurity = devm_platform_ioremap_resource(pdev, 3);
 		if (IS_ERR(priv->qfpsecurity))
 			return PTR_ERR(priv->qfpsecurity);
 
@@ -471,16 +438,12 @@ static int qfprom_probe(struct platform_device *pdev)
 		if (IS_ERR(priv->vcc))
 			return PTR_ERR(priv->vcc);
 
-		priv->secclk = devm_clk_get(dev, "core");
-		if (IS_ERR(priv->secclk)) {
-			ret = PTR_ERR(priv->secclk);
-			if (ret != -EPROBE_DEFER)
-				dev_err(dev, "Error getting clock: %d\n", ret);
-			return ret;
-		}
+		priv->secclk = devm_clk_get_optional(dev, "core");
+		if (IS_ERR(priv->secclk))
+			return dev_err_probe(dev, PTR_ERR(priv->secclk), "Error getting clock\n");
 
-		/* Only enable writing if we have SoC data. */
-		if (priv->soc_data)
+		/* Only enable writing if we have SoC data and a valid clock */
+		if (priv->soc_data && priv->secclk)
 			econfig.reg_write = qfprom_reg_write;
 	}
 
@@ -498,7 +461,6 @@ static const struct of_device_id qfprom_of_match[] = {
 	{ .compatible = "qcom,qfprom",},
 	{ .compatible = "qcom,sc7180-qfprom", .data = &sc7180_qfprom},
 	{ .compatible = "qcom,sc7280-qfprom", .data = &sc7280_qfprom},
-	{ .compatible = "qcom,crow-qfprom", .data = &crow_qfprom},
 	{/* sentinel */},
 };
 MODULE_DEVICE_TABLE(of, qfprom_of_match);

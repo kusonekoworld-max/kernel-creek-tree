@@ -11,17 +11,13 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/of_irq.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/rpmsg.h>
 #include <linux/slab.h>
 #include <linux/workqueue.h>
 #include <linux/mailbox_client.h>
-#include <linux/notifier.h>
-#include <soc/qcom/subsystem_notif.h>
-#include <linux/suspend.h>
-#include <linux/pm.h>
-#include <linux/rpmsg/qcom_glink.h>
 
 #include "rpmsg_internal.h"
 #include "qcom_glink_native.h"
@@ -58,6 +54,18 @@ struct glink_rpm_pipe {
 	void __iomem *fifo;
 };
 
+struct glink_rpm {
+	struct qcom_glink *glink;
+
+	int irq;
+
+	struct mbox_client mbox_client;
+	struct mbox_chan *mbox_chan;
+
+	struct glink_rpm_pipe rx_pipe;
+	struct glink_rpm_pipe tx_pipe;
+};
+
 static size_t glink_rpm_rx_avail(struct qcom_glink_pipe *glink_pipe)
 {
 	struct glink_rpm_pipe *pipe = to_rpm_pipe(glink_pipe);
@@ -73,7 +81,7 @@ static size_t glink_rpm_rx_avail(struct qcom_glink_pipe *glink_pipe)
 		return head - tail;
 }
 
-static void glink_rpm_rx_peak(struct qcom_glink_pipe *glink_pipe,
+static void glink_rpm_rx_peek(struct qcom_glink_pipe *glink_pipe,
 			      void *data, unsigned int offset, size_t count)
 {
 	struct glink_rpm_pipe *pipe = to_rpm_pipe(glink_pipe);
@@ -184,6 +192,24 @@ static void glink_rpm_tx_write(struct qcom_glink_pipe *glink_pipe,
 	writel(head, pipe->head);
 }
 
+static void glink_rpm_tx_kick(struct qcom_glink_pipe *glink_pipe)
+{
+	struct glink_rpm_pipe *pipe = to_rpm_pipe(glink_pipe);
+	struct glink_rpm *rpm = container_of(pipe, struct glink_rpm, tx_pipe);
+
+	mbox_send_message(rpm->mbox_chan, NULL);
+	mbox_client_txdone(rpm->mbox_chan, 0);
+}
+
+static irqreturn_t qcom_glink_rpm_intr(int irq, void *data)
+{
+	struct glink_rpm *rpm = data;
+
+	qcom_glink_native_rx(rpm->glink);
+
+	return IRQ_HANDLED;
+}
+
 static int glink_rpm_parse_toc(struct device *dev,
 			       void __iomem *msg_ram,
 			       size_t msg_ram_size,
@@ -259,161 +285,93 @@ err_inval:
 	return -EINVAL;
 }
 
-static void glink_rpm_release(struct device *dev)
-{
-	kfree(dev);
-}
-
-struct qcom_glink *glink_rpm_register(struct device *parent,
-				struct device_node *node)
+static int glink_rpm_probe(struct platform_device *pdev)
 {
 	struct qcom_glink *glink;
-	struct glink_rpm_pipe *rx_pipe;
-	struct glink_rpm_pipe *tx_pipe;
+	struct glink_rpm *rpm;
 	struct device_node *np;
 	void __iomem *msg_ram;
 	size_t msg_ram_size;
-	struct device *dev;
+	struct device *dev = &pdev->dev;
 	struct resource r;
 	int ret;
 
-	dev = kzalloc(sizeof(*dev), GFP_KERNEL);
-	if (!dev)
-		return ERR_PTR(-ENOMEM);
-
-	dev->parent = parent;
-	dev->of_node = node;
-	dev->release = glink_rpm_release;
-	dev_set_name(dev, "%s:%pKOFn", dev_name(parent->parent), node);
-
-	ret = device_register(dev);
-	if (ret) {
-		pr_err("failed to register glink edge\n");
-		put_device(dev);
-		return ERR_PTR(ret);
-	}
-
-	rx_pipe = devm_kzalloc(dev, sizeof(*rx_pipe), GFP_KERNEL);
-	tx_pipe = devm_kzalloc(dev, sizeof(*tx_pipe), GFP_KERNEL);
-	if (!rx_pipe || !tx_pipe) {
-		ret = -ENOMEM;
-		goto err_put_dev;
-	}
+	rpm = devm_kzalloc(&pdev->dev, sizeof(*rpm), GFP_KERNEL);
+	if (!rpm)
+		return -ENOMEM;
 
 	np = of_parse_phandle(dev->of_node, "qcom,rpm-msg-ram", 0);
 	ret = of_address_to_resource(np, 0, &r);
 	of_node_put(np);
 	if (ret)
-		goto err_put_dev;
+		return ret;
 
 	msg_ram = devm_ioremap(dev, r.start, resource_size(&r));
 	msg_ram_size = resource_size(&r);
-	if (!msg_ram) {
-		ret = -ENOMEM;
-		goto err_put_dev;
-	}
+	if (!msg_ram)
+		return -ENOMEM;
 
-	pr_info("%s: msg_ram: %x, msg_ram_size: %d\n", &msg_ram, msg_ram_size);
 	ret = glink_rpm_parse_toc(dev, msg_ram, msg_ram_size,
-				  rx_pipe, tx_pipe);
+				  &rpm->rx_pipe, &rpm->tx_pipe);
 	if (ret)
-		goto err_put_dev;
+		return ret;
 
-	/* Pipe specific accessors */
-	rx_pipe->native.avail = glink_rpm_rx_avail;
-	rx_pipe->native.peak = glink_rpm_rx_peak;
-	rx_pipe->native.advance = glink_rpm_rx_advance;
-	tx_pipe->native.avail = glink_rpm_tx_avail;
-	tx_pipe->native.write = glink_rpm_tx_write;
-
-	writel(0, tx_pipe->head);
-	writel(0, rx_pipe->tail);
-
-	glink = qcom_glink_native_probe(dev,
-					0,
-					&rx_pipe->native,
-					&tx_pipe->native,
-					true);
-	if (IS_ERR(glink)) {
-		ret = PTR_ERR(glink);
-		goto err_put_dev;
-	}
-
-	return glink;
-
-err_put_dev:
-	device_unregister(dev);
-
-	return ERR_PTR(ret);
-}
-
-static int glink_rpm_probe(struct platform_device *pdev)
-{
-	struct qcom_glink *glink;
-	int ret;
-
-	glink = glink_rpm_register(&pdev->dev, pdev->dev.of_node);
-	if (IS_ERR(glink)) {
-		ret = PTR_ERR(glink);
+	rpm->irq = of_irq_get(dev->of_node, 0);
+	ret = devm_request_irq(dev, rpm->irq, qcom_glink_rpm_intr,
+			       IRQF_NO_SUSPEND | IRQF_NO_AUTOEN,
+			       "glink-rpm", rpm);
+	if (ret) {
+		dev_err(dev, "failed to request IRQ\n");
 		return ret;
 	}
 
-	ret = qcom_glink_native_start(glink);
-	if (ret)
-		pr_err("Failed to register glink as chrdev\n");
+	rpm->mbox_client.dev = dev;
+	rpm->mbox_client.knows_txdone = true;
+	rpm->mbox_chan = mbox_request_channel(&rpm->mbox_client, 0);
+	if (IS_ERR(rpm->mbox_chan))
+		return dev_err_probe(dev, PTR_ERR(rpm->mbox_chan), "failed to acquire IPC channel\n");
 
-	platform_set_drvdata(pdev, glink);
+	/* Pipe specific accessors */
+	rpm->rx_pipe.native.avail = glink_rpm_rx_avail;
+	rpm->rx_pipe.native.peek = glink_rpm_rx_peek;
+	rpm->rx_pipe.native.advance = glink_rpm_rx_advance;
+	rpm->tx_pipe.native.avail = glink_rpm_tx_avail;
+	rpm->tx_pipe.native.write = glink_rpm_tx_write;
+	rpm->tx_pipe.native.kick = glink_rpm_tx_kick;
+
+	writel(0, rpm->tx_pipe.head);
+	writel(0, rpm->rx_pipe.tail);
+
+	glink = qcom_glink_native_probe(dev,
+					0,
+					&rpm->rx_pipe.native,
+					&rpm->tx_pipe.native,
+					true);
+	if (IS_ERR(glink)) {
+		mbox_free_channel(rpm->mbox_chan);
+		return PTR_ERR(glink);
+	}
+
+	rpm->glink = glink;
+
+	platform_set_drvdata(pdev, rpm);
+
+	enable_irq(rpm->irq);
 
 	return 0;
 }
 
-static int glink_rpm_unregister(struct device *dev)
+static void glink_rpm_remove(struct platform_device *pdev)
 {
-	struct qcom_glink *glink = dev_get_drvdata(dev);
+	struct glink_rpm *rpm = platform_get_drvdata(pdev);
+	struct qcom_glink *glink = rpm->glink;
+
+	disable_irq(rpm->irq);
 
 	qcom_glink_native_remove(glink);
-	qcom_glink_native_unregister(glink);
 
-	return 0;
+	mbox_free_channel(rpm->mbox_chan);
 }
-
-static int glink_rpm_remove(struct platform_device *pdev)
-{
-	glink_rpm_unregister(&pdev->dev);
-
-	return 0;
-}
-
-int glink_rpm_resume_noirq(struct device *dev)
-{
-#if IS_ENABLED(CONFIG_DEEPSLEEP) && IS_ENABLED(CONFIG_RPMSG_QCOM_GLINK_RPM)
-	struct qcom_glink *glink;
-	int ret = 0;
-
-	if (pm_suspend_via_firmware()) {
-		dev_info(dev, "Deep sleep exit path\n");
-
-		glink_ssr_notify_rpm();
-		glink_rpm_unregister(dev);
-		glink = glink_rpm_register(dev, dev->of_node);
-		if (IS_ERR(glink)) {
-			ret = PTR_ERR(glink);
-			pr_err("glink_rpm_register failed\n");
-		}
-		ret = qcom_glink_native_start(glink);
-		if (ret)
-			pr_err("Failed to register glink as chrdev\n");
-
-		dev_set_drvdata(dev, glink);
-		glink_rpm_ready_wait();
-	}
-#endif
-	return 0;
-}
-
-const struct dev_pm_ops glink_rpm_pm_ops = {
-	.resume_noirq = glink_rpm_resume_noirq,
-};
 
 static const struct of_device_id glink_rpm_of_match[] = {
 	{ .compatible = "qcom,glink-rpm" },
@@ -427,7 +385,6 @@ static struct platform_driver glink_rpm_driver = {
 	.driver = {
 		.name = "qcom_glink_rpm",
 		.of_match_table = glink_rpm_of_match,
-		.pm = &glink_rpm_pm_ops,
 	},
 };
 

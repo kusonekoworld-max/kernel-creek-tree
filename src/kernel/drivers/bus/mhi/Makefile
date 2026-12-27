@@ -1,8 +1,5 @@
 # Host MHI stack
-obj-y += host/
+obj-$(CONFIG_MHI_BUS) += host/
 
-# MHI Devices stack
-obj-y += devices/
-
-#MHI Controller stack
-obj-y += controllers/
+# Endpoint MHI stack
+obj-$(CONFIG_MHI_BUS_EP) += ep/

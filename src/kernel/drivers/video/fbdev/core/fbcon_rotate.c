@@ -27,8 +27,7 @@ static int fbcon_rotate_font(struct fb_info *info, struct vc_data *vc)
 	u8 *dst;
 
 	if (vc->vc_font.data == par->fontdata &&
-	    par->p->con_rotate == par->cur_rotate &&
-	    par->fontbuffer)
+	    par->p->con_rotate == par->cur_rotate)
 		goto finished;
 
 	src = par->fontdata = vc->vc_font.data;
@@ -101,7 +100,7 @@ void fbcon_set_rotate(struct fbcon_par *par)
 {
 	par->rotate_font = fbcon_rotate_font;
 
-	switch(par->rotate) {
+	switch (par->rotate) {
 	case FB_ROTATE_CW:
 		fbcon_rotate_cw(par);
 		break;

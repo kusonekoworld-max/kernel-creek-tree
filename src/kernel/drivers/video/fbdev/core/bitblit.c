@@ -18,7 +18,6 @@
 #include <linux/console.h>
 #include <asm/types.h>
 #include "fbcon.h"
-#include "fbcon_rotate.h"
 
 /*
  * Accelerated handlers.
@@ -152,9 +151,7 @@ static void bit_putcs(struct vc_data *vc, struct fb_info *info,
 		      const unsigned short *s, int count, int yy, int xx,
 		      int fg, int bg)
 {
-	struct fbcon_par *par = info->fbcon_par;
 	struct fb_image image;
-	u32 vyres = GETVYRES(par->p, info);
 	u32 width = DIV_ROUND_UP(vc->vc_font.width, 8);
 	u32 cellsize = width * vc->vc_font.height;
 	u32 maxcnt = info->pixmap.size/cellsize;
@@ -171,10 +168,10 @@ static void bit_putcs(struct vc_data *vc, struct fb_info *info,
 	image.height = vc->vc_font.height;
 	image.depth = 1;
 
-	if (image.dy >= vyres)
+	if (image.dy >= info->var.yres)
 		return;
 
-	image.height = min(image.height, vyres - image.dy);
+	image.height = min(image.height, info->var.yres - image.dy);
 
 	if (attribute) {
 		buf = kmalloc(cellsize, GFP_ATOMIC);
@@ -260,7 +257,7 @@ static void bit_clear_margins(struct vc_data *vc, struct fb_info *info,
 	}
 }
 
-static void bit_cursor(struct vc_data *vc, struct fb_info *info, int mode,
+static void bit_cursor(struct vc_data *vc, struct fb_info *info, bool enable,
 		       int fg, int bg)
 {
 	struct fb_cursor cursor;
@@ -277,19 +274,14 @@ static void bit_cursor(struct vc_data *vc, struct fb_info *info, int mode,
 	if (!vc->vc_font.data)
 		return;
 
-	c = scr_readw((u16 *) vc->vc_pos);
+ 	c = scr_readw((u16 *) vc->vc_pos);
 	attribute = get_attribute(info, c);
-	c &= charmask;
-
-	/* Clamp to font size, same as bit_putcs_aligned() */
-	if (c >= vc->vc_font.charcount)
-		c = 0;
-	src = vc->vc_font.data + (c * (w * vc->vc_font.height));
+	src = vc->vc_font.data + ((c & charmask) * (w * vc->vc_font.height));
 
 	if (par->cursor_state.image.data != src ||
 	    par->cursor_reset) {
-	    par->cursor_state.image.data = src;
-	    cursor.set |= FB_CUR_SETIMAGE;
+		par->cursor_state.image.data = src;
+		cursor.set |= FB_CUR_SETIMAGE;
 	}
 
 	if (attribute) {
@@ -380,16 +372,7 @@ static void bit_cursor(struct vc_data *vc, struct fb_info *info, int mode,
 			mask[i++] = msk;
 	}
 
-	switch (mode) {
-	case CM_ERASE:
-		par->cursor_state.enable = 0;
-		break;
-	case CM_DRAW:
-	case CM_MOVE:
-	default:
-		par->cursor_state.enable = (use_sw) ? 0 : 1;
-		break;
-	}
+	par->cursor_state.enable = enable && !use_sw;
 
 	cursor.image.data = src;
 	cursor.image.fg_color = par->cursor_state.image.fg_color;
