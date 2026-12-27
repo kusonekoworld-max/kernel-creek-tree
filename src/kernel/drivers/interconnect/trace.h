@@ -33,7 +33,7 @@ TRACE_EVENT(icc_set_bw,
 
 	TP_fast_assign(
 		__assign_str(path_name);
-		__assign_str(dev));
+		__assign_str(dev);
 		__assign_str(node_name);
 		__entry->avg_bw = avg_bw;
 		__entry->peak_bw = peak_bw;
@@ -65,7 +65,7 @@ TRACE_EVENT(icc_set_bw_end,
 
 	TP_fast_assign(
 		__assign_str(path_name);
-		__assign_str(dev));
+		__assign_str(dev);
 		__entry->ret = ret;
 	),
 
