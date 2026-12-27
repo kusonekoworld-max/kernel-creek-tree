@@ -48,7 +48,7 @@ icc-smd-rpm-objs			:= smd-rpm.o icc-rpm.o
 
 obj-$(CONFIG_INTERCONNECT_QCOM_BCM_VOTER) += icc-bcm-voter.o
 obj-$(CONFIG_INTERCONNECT_QCOM_DEBUG) += icc-debug.o
-qnoc-bengal-objs		:= bengal.o qnoc-qos.o qnoc-qos-rpm.o
+qnoc-bengal-objs		:= bengal.o
 obj-$(CONFIG_INTERCONNECT_QCOM_BENGAL) += qnoc-bengal.o
 obj-$(CONFIG_INTERCONNECT_QCOM_GLYMUR) += qnoc-glymur.o
 obj-$(CONFIG_INTERCONNECT_QCOM_MILOS) += qnoc-milos.o
