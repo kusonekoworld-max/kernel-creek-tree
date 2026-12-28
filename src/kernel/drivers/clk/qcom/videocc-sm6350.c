@@ -338,7 +338,7 @@ static int video_cc_sm6350_probe(struct platform_device *pdev)
 	/* Keep some clocks always-on */
 	qcom_branch_set_clk_en(regmap, 0x7018); /* VIDEO_CC_XO_CLK */
 
-	return qcom_cc_really_probe(&pdev->dev, &video_cc_sm6350_desc, regmap);
+	return qcom_cc_really_probe(pdev, &video_cc_sm6350_desc, regmap);
 }
 
 static struct platform_driver video_cc_sm6350_driver = {

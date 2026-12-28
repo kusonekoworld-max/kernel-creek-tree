@@ -12,6 +12,7 @@
 
 #include "clk-regmap.h"
 #include "clk-debug.h"
+#include "common.h"
 
 static LIST_HEAD(clk_regmap_list);
 static DEFINE_SPINLOCK(clk_regmap_lock);

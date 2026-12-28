@@ -3007,7 +3007,7 @@ static int gcc_qcs615_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	return qcom_cc_really_probe(&pdev->dev, &gcc_qcs615_desc, regmap);
+	return qcom_cc_really_probe(pdev, &gcc_qcs615_desc, regmap);
 }
 
 static struct platform_driver gcc_qcs615_driver = {

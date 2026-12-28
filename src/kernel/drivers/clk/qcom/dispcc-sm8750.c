@@ -1933,7 +1933,7 @@ static int disp_cc_sm8750_probe(struct platform_device *pdev)
 	qcom_branch_set_clk_en(regmap, 0xc00c); /* DISP_CC_MDSS_RSCC_AHB_CLK */
 	qcom_branch_set_clk_en(regmap, 0xc008); /* DISP_CC_MDSS_RSCC_VSYNC_CLK */
 
-	ret = qcom_cc_really_probe(&pdev->dev, &disp_cc_sm8750_desc, regmap);
+	ret = qcom_cc_really_probe(pdev, &disp_cc_sm8750_desc, regmap);
 	if (ret)
 		goto err_put_rpm;
 

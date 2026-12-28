@@ -3249,7 +3249,7 @@ static int gcc_sm8750_probe(struct platform_device *pdev)
 	qcom_branch_set_force_mem_core(regmap, gcc_ufs_phy_ice_core_clk, true);
 	qcom_branch_set_force_mem_core(regmap, gcc_ufs_phy_axi_clk, true);
 
-	return qcom_cc_really_probe(&pdev->dev, &gcc_sm8750_desc, regmap);
+	return qcom_cc_really_probe(pdev, &gcc_sm8750_desc, regmap);
 }
 
 static struct platform_driver gcc_sm8750_driver = {

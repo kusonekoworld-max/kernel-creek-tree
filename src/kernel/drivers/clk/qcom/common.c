@@ -604,11 +604,5 @@ int qcom_cc_runtime_suspend(struct device *dev)
 }
 EXPORT_SYMBOL(qcom_cc_runtime_suspend);
 
-static void __exit qcom_clk_exit(void)
-{
-	clk_debug_exit();
-}
-module_exit(qcom_clk_exit);
-
 MODULE_DESCRIPTION("Common QCOM clock control library");
 MODULE_LICENSE("GPL v2");

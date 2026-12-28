@@ -751,7 +751,7 @@ static int disp_cc_sm4450_probe(struct platform_device *pdev)
 	qcom_branch_set_clk_en(regmap, 0xe070); /* DISP_CC_SLEEP_CLK */
 	qcom_branch_set_clk_en(regmap, 0xe054); /* DISP_CC_XO_CLK */
 
-	return qcom_cc_really_probe(&pdev->dev, &disp_cc_sm4450_desc, regmap);
+	return qcom_cc_really_probe(pdev, &disp_cc_sm4450_desc, regmap);
 }
 
 static struct platform_driver disp_cc_sm4450_driver = {

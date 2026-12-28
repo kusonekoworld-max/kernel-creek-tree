@@ -1,7 +1,6 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0
 /*
- * Copyright (c) 2013, 2016-2018, 2020-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024, Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2013, 2018, The Linux Foundation. All rights reserved.
  */
 
 #include <linux/kernel.h>
@@ -15,6 +14,7 @@
 #include <linux/rational.h>
 #include <linux/regmap.h>
 #include <linux/math64.h>
+#include <linux/gcd.h>
 #include <linux/minmax.h>
 #include <linux/slab.h>
 
@@ -22,7 +22,6 @@
 
 #include "clk-rcg.h"
 #include "common.h"
-#include "clk-debug.h"
 
 #define CMD_REG			0x0
 #define CMD_UPDATE		BIT(0)
@@ -35,6 +34,7 @@
 
 #define CFG_REG			0x4
 #define CFG_SRC_DIV_SHIFT	0
+#define CFG_SRC_DIV_LENGTH	8
 #define CFG_SRC_SEL_SHIFT	8
 #define CFG_SRC_SEL_MASK	(0x7 << CFG_SRC_SEL_SHIFT)
 #define CFG_MODE_SHIFT		12
@@ -64,14 +64,6 @@ enum freq_policy {
 	CEIL,
 };
 
-static struct freq_tbl cxo_f = {
-	.freq = 19200000,
-	.src = 0,
-	.pre_div = 1,
-	.m = 0,
-	.n = 0,
-};
-
 static int clk_rcg2_is_enabled(struct clk_hw *hw)
 {
 	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
@@ -85,16 +77,11 @@ static int clk_rcg2_is_enabled(struct clk_hw *hw)
 	return (cmd & CMD_ROOT_OFF) == 0;
 }
 
-static u8 clk_rcg2_get_parent(struct clk_hw *hw)
+static u8 __clk_rcg2_get_parent(struct clk_hw *hw, u32 cfg)
 {
 	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
 	int num_parents = clk_hw_get_num_parents(hw);
-	u32 cfg;
-	int i, ret;
-
-	ret = regmap_read(rcg->clkr.regmap, RCG_CFG_OFFSET(rcg), &cfg);
-	if (ret)
-		goto err;
+	int i;
 
 	cfg &= CFG_SRC_SEL_MASK;
 	cfg >>= CFG_SRC_SEL_SHIFT;
@@ -103,43 +90,41 @@ static u8 clk_rcg2_get_parent(struct clk_hw *hw)
 		if (cfg == rcg->parent_map[i].cfg)
 			return i;
 
-err:
 	pr_debug("%s: Clock %s has invalid parent, using default.\n",
 		 __func__, clk_hw_get_name(hw));
 	return 0;
 }
 
-static int get_update_timeout(const struct clk_rcg2 *rcg)
+static u8 clk_rcg2_get_parent(struct clk_hw *hw)
 {
-	int timeout = 0;
+	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+	u32 cfg;
+	int ret;
 
-	/*
-	 * The time it takes an RCG to update is roughly 3 clock cycles of the
-	 * old and new clock rates.
-	 */
-	if (rcg->current_freq)
-		timeout += 3 * (1000000 / rcg->current_freq);
-	if (rcg->configured_freq)
-		timeout += 3 * (1000000 / rcg->configured_freq);
+	ret = regmap_read(rcg->clkr.regmap, RCG_CFG_OFFSET(rcg), &cfg);
+	if (ret) {
+		pr_debug("%s: Unable to read CFG register for %s\n",
+			 __func__, clk_hw_get_name(hw));
+		return 0;
+	}
 
-	return max(timeout, 500);
+	return __clk_rcg2_get_parent(hw, cfg);
 }
 
 static int update_config(struct clk_rcg2 *rcg)
 {
-	int timeout, count, ret;
+	int count, ret;
 	u32 cmd;
 	struct clk_hw *hw = &rcg->clkr.hw;
+	const char *name = clk_hw_get_name(hw);
 
 	ret = regmap_update_bits(rcg->clkr.regmap, rcg->cmd_rcgr + CMD_REG,
 				 CMD_UPDATE, CMD_UPDATE);
 	if (ret)
 		return ret;
 
-	timeout = get_update_timeout(rcg);
-
 	/* Wait for update to take effect */
-	for (count = timeout; count > 0; count--) {
+	for (count = 500; count > 0; count--) {
 		ret = regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + CMD_REG, &cmd);
 		if (ret)
 			return ret;
@@ -148,7 +133,7 @@ static int update_config(struct clk_rcg2 *rcg)
 		udelay(1);
 	}
 
-	WARN_CLK(hw, 1, "rcg didn't update its configuration after %d us.", timeout);
+	WARN(1, "%s: rcg didn't update its configuration.", name);
 	return -EBUSY;
 }
 
@@ -166,92 +151,32 @@ static int clk_rcg2_set_parent(struct clk_hw *hw, u8 index)
 	return update_config(rcg);
 }
 
-static int clk_rcg2_set_force_enable(struct clk_hw *hw)
+/**
+ * convert_to_reg_val() - Convert divisor values to hardware values.
+ *
+ * @f: Frequency table with pure m/n/pre_div parameters.
+ */
+static void convert_to_reg_val(struct freq_tbl *f)
 {
-	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
-	int ret = 0, count = 500;
-
-	ret = regmap_update_bits(rcg->clkr.regmap, rcg->cmd_rcgr + CMD_REG,
-					CMD_ROOT_EN, CMD_ROOT_EN);
-	if (ret)
-		return ret;
-
-	for (; count > 0; count--) {
-		if (clk_rcg2_is_enabled(hw))
-			return ret;
-		/* Delay for 1usec and retry polling the status bit */
-		udelay(1);
-	}
-
-	WARN_CLK(hw, 1, "rcg didn't turn on.");
-	return ret;
+	f->pre_div *= 2;
+	f->pre_div -= 1;
 }
 
-static int clk_rcg2_clear_force_enable(struct clk_hw *hw)
-{
-	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
-
-	return regmap_update_bits(rcg->clkr.regmap, rcg->cmd_rcgr + CMD_REG,
-					CMD_ROOT_EN, 0);
-}
-
-static bool clk_rcg2_is_force_enabled(struct clk_hw *hw)
-{
-	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
-	u32 val = 0;
-
-	regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + CMD_REG, &val);
-
-	return val & CMD_ROOT_EN;
-}
-
-static int prepare_enable_rcg_srcs(struct clk *curr, struct clk *new)
-{
-	int rc = 0;
-
-	rc = clk_prepare(curr);
-	if (rc)
-		return rc;
-
-	rc = clk_prepare(new);
-	if (rc)
-		goto err_new_src_prepare;
-
-	rc = clk_enable(curr);
-	if (rc)
-		goto err_curr_src_enable;
-
-	rc = clk_enable(new);
-	if (rc)
-		goto err_new_src_enable;
-
-	return rc;
-
-err_new_src_enable:
-	clk_disable(curr);
-err_curr_src_enable:
-	clk_unprepare(new);
-err_new_src_prepare:
-	clk_unprepare(curr);
-
-	return rc;
-}
-
-static void disable_unprepare_rcg_srcs(struct clk *curr, struct clk *new)
-{
-	clk_disable(new);
-	clk_disable(curr);
-
-	clk_unprepare(new);
-	clk_unprepare(curr);
-}
-
-/*
- * Calculate m/n:d rate
+/**
+ * calc_rate() - Calculate rate based on m/n:d values
+ *
+ * @rate: Parent rate.
+ * @m: Multiplier.
+ * @n: Divisor.
+ * @mode: Use zero to ignore m/n calculation.
+ * @hid_div: Pre divisor register value. Pre divisor value
+ *                  relates to hid_div as pre_div = (hid_div + 1) / 2.
+ *
+ * Return calculated rate according to formula:
  *
  *          parent_rate     m
  *   rate = ----------- x  ---
- *            hid_div       n
+ *            pre_div       n
  */
 static unsigned long
 calc_rate(unsigned long rate, u32 m, u32 n, u32 mode, u32 hid_div)
@@ -266,130 +191,39 @@ calc_rate(unsigned long rate, u32 m, u32 n, u32 mode, u32 hid_div)
 }
 
 static unsigned long
-clk_rcg2_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
+__clk_rcg2_recalc_rate(struct clk_hw *hw, unsigned long parent_rate, u32 cfg)
 {
 	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
-	struct clk_hw *parent = clk_hw_get_parent(hw);
-	const struct freq_tbl *f_curr;
-	u32 cfg, src, hid_div, m = 0, n = 0, mode = 0, mask;
-	unsigned long rrate = 0, prate;
-
-	if (rcg->flags & RCG_UPDATE_BEFORE_PLL) {
-		prate =  clk_hw_get_rate(parent);
-		if (prate != parent_rate)
-			parent_rate = prate;
-	}
-
-	regmap_read(rcg->clkr.regmap, RCG_CFG_OFFSET(rcg), &cfg);
-	src = cfg;
-	src &= CFG_SRC_SEL_MASK;
-	src >>= CFG_SRC_SEL_SHIFT;
-
-	if (rcg->enable_safe_config && (!clk_hw_is_prepared(hw)
-				|| !clk_hw_is_enabled(hw)) && !src) {
-		if (!rcg->current_freq)
-			rcg->current_freq = cxo_f.freq;
-		return rcg->current_freq;
-	}
+	u32 hid_div, m = 0, n = 0, mode = 0, mask;
 
 	if (rcg->mnd_width) {
 		mask = BIT(rcg->mnd_width) - 1;
 		regmap_read(rcg->clkr.regmap, RCG_M_OFFSET(rcg), &m);
 		m &= mask;
 		regmap_read(rcg->clkr.regmap, RCG_N_OFFSET(rcg), &n);
-		n =  ~n;
+		n = ~n;
 		n &= mask;
 		n += m;
 		mode = cfg & CFG_MODE_MASK;
 		mode >>= CFG_MODE_SHIFT;
 	}
 
-	if (rcg->enable_safe_config && !src) {
-		f_curr = qcom_find_freq(rcg->freq_tbl, rcg->current_freq);
-		if (!f_curr)
-			return -EINVAL;
+	mask = BIT(rcg->hid_width) - 1;
+	hid_div = cfg >> CFG_SRC_DIV_SHIFT;
+	hid_div &= mask;
 
-		hid_div = f_curr->pre_div;
-	} else {
-		mask = BIT(rcg->hid_width) - 1;
-		hid_div = cfg >> CFG_SRC_DIV_SHIFT;
-		hid_div &= mask;
-	}
-
-	rrate = calc_rate(parent_rate, m, n, mode, hid_div);
-
-	/*
-	 * Check to cover the case when the RCG has been initialized to a
-	 * non-CXO frequency before the clock driver has taken control of it.
-	 */
-	if (rcg->enable_safe_config && !rcg->current_freq)
-		rcg->current_freq = rrate;
-
-	return rrate;
+	return calc_rate(parent_rate, m, n, mode, hid_div);
 }
 
-static int _determine_parent_and_update_div(struct clk_hw *hw,
-		const struct freq_tbl *f, struct clk_hw *parent)
+static unsigned long
+clk_rcg2_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 {
-	struct clk_hw *curr_parent, *next_parent;
 	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
-	const struct freq_tbl *f_curr;
-	bool update_rcg = false;
-	u32 cfg, mask, regval;
-	int ret = 0, curr_src_index, next_src_index;
+	u32 cfg;
 
-	/* Get the current parent for the current frequency */
-	f_curr = qcom_find_freq(rcg->freq_tbl, rcg->current_freq);
-	if (!f_curr)
-		return -EINVAL;
+	regmap_read(rcg->clkr.regmap, RCG_CFG_OFFSET(rcg), &cfg);
 
-	curr_src_index = qcom_find_src_index(hw, rcg->parent_map, f_curr->src);
-	if (curr_src_index < 0)
-		return curr_src_index;
-
-	curr_parent = clk_hw_get_parent_by_index(hw, curr_src_index);
-	if (!curr_parent)
-		return -EINVAL;
-
-	next_parent = parent;
-	next_src_index = qcom_find_src_index(hw, rcg->parent_map, f->src);
-	if (next_src_index < 0)
-		return next_src_index;
-
-	/* Slew PLL and  no update in RCG is required. */
-	if ((curr_parent == next_parent) && (f->pre_div == f_curr->pre_div))
-		return 0;
-
-	if (f->pre_div > f_curr->pre_div) {
-		mask = BIT(rcg->hid_width) - 1;
-		cfg = f->pre_div << CFG_SRC_DIV_SHIFT;
-		update_rcg = true;
-	}
-
-	if (f_curr->src_freq < f->src_freq) {
-		mask = CFG_SRC_SEL_MASK;
-		cfg = (rcg->parent_map[next_src_index].cfg <<
-				CFG_SRC_SEL_SHIFT);
-		update_rcg = true;
-	}
-
-	if (!update_rcg)
-		return 0;
-
-	ret = regmap_update_bits(rcg->clkr.regmap,
-			rcg->cmd_rcgr + CFG_REG, mask, cfg);
-	if (ret) {
-		pr_err("Failed to regmap update cfg\n");
-		return ret;
-	}
-
-	regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + CFG_REG, &regval);
-
-	ret = update_config(rcg);
-	if (ret)
-		pr_err("Failed to update pre_div in determine rate\n");
-
-	return ret;
+	return __clk_rcg2_recalc_rate(hw, parent_rate, cfg);
 }
 
 static int _freq_tbl_determine_rate(struct clk_hw *hw, const struct freq_tbl *f,
@@ -399,7 +233,7 @@ static int _freq_tbl_determine_rate(struct clk_hw *hw, const struct freq_tbl *f,
 	unsigned long clk_flags, rate = req->rate;
 	struct clk_hw *p;
 	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
-	int index, ret = 0;
+	int index;
 
 	switch (policy) {
 	case FLOOR:
@@ -440,24 +274,122 @@ static int _freq_tbl_determine_rate(struct clk_hw *hw, const struct freq_tbl *f,
 			rate = tmp;
 		}
 	} else {
-		rate =  clk_hw_get_rate(p);
+		rate = clk_hw_get_rate(p);
 	}
 	req->best_parent_hw = p;
-	req->best_parent_rate = clk_hw_round_rate(p, rate);
+	req->best_parent_rate = rate;
 	req->rate = f->freq;
 
-	if ((rcg->flags & RCG_UPDATE_BEFORE_PLL) &&
-			(clk_flags & CLK_SET_RATE_PARENT)) {
+	return 0;
+}
 
-		if (!f->src_freq || !clk_hw_is_prepared(hw) || !clk_hw_is_enabled(hw))
-			return 0;
+static const struct freq_conf *
+__clk_rcg2_select_conf(struct clk_hw *hw, const struct freq_multi_tbl *f,
+		       unsigned long req_rate)
+{
+	unsigned long rate_diff, best_rate_diff = ULONG_MAX;
+	const struct freq_conf *conf, *best_conf = NULL;
+	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+	const char *name = clk_hw_get_name(hw);
+	unsigned long parent_rate, rate;
+	struct clk_hw *p;
+	int index, i;
 
-		ret = _determine_parent_and_update_div(hw, f, p);
-		if (ret)
-			pr_err("Failed to update the div value\n");
+	/* Exit early if only one config is defined */
+	if (f->num_confs == 1) {
+		best_conf = f->confs;
+		goto exit;
 	}
 
-	return ret;
+	/* Search in each provided config the one that is near the wanted rate */
+	for (i = 0, conf = f->confs; i < f->num_confs; i++, conf++) {
+		index = qcom_find_src_index(hw, rcg->parent_map, conf->src);
+		if (index < 0)
+			continue;
+
+		p = clk_hw_get_parent_by_index(hw, index);
+		if (!p)
+			continue;
+
+		parent_rate = clk_hw_get_rate(p);
+		rate = calc_rate(parent_rate, conf->n, conf->m, conf->n, conf->pre_div);
+
+		if (rate == req_rate) {
+			best_conf = conf;
+			goto exit;
+		}
+
+		rate_diff = abs_diff(req_rate, rate);
+		if (rate_diff < best_rate_diff) {
+			best_rate_diff = rate_diff;
+			best_conf = conf;
+		}
+	}
+
+	/*
+	 * Very unlikely. Warn if we couldn't find a correct config
+	 * due to parent not found in every config.
+	 */
+	if (unlikely(!best_conf)) {
+		WARN(1, "%s: can't find a configuration for rate %lu\n",
+		     name, req_rate);
+		return ERR_PTR(-EINVAL);
+	}
+
+exit:
+	return best_conf;
+}
+
+static int _freq_tbl_fm_determine_rate(struct clk_hw *hw, const struct freq_multi_tbl *f,
+				       struct clk_rate_request *req)
+{
+	unsigned long clk_flags, rate = req->rate;
+	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+	const struct freq_conf *conf;
+	struct clk_hw *p;
+	int index;
+
+	f = qcom_find_freq_multi(f, rate);
+	if (!f || !f->confs)
+		return -EINVAL;
+
+	conf = __clk_rcg2_select_conf(hw, f, rate);
+	if (IS_ERR(conf))
+		return PTR_ERR(conf);
+	index = qcom_find_src_index(hw, rcg->parent_map, conf->src);
+	if (index < 0)
+		return index;
+
+	clk_flags = clk_hw_get_flags(hw);
+	p = clk_hw_get_parent_by_index(hw, index);
+	if (!p)
+		return -EINVAL;
+
+	if (clk_flags & CLK_SET_RATE_PARENT) {
+		rate = f->freq;
+		if (conf->pre_div) {
+			if (!rate)
+				rate = req->rate;
+			rate /= 2;
+			rate *= conf->pre_div + 1;
+		}
+
+		if (conf->n) {
+			u64 tmp = rate;
+
+			tmp = tmp * conf->n;
+			do_div(tmp, conf->m);
+			rate = tmp;
+		}
+	} else {
+		rate = clk_hw_get_rate(p);
+	}
+
+	req->best_parent_hw = p;
+	req->best_parent_rate = rate;
+	req->rate = f->freq;
+
+	return 0;
 }
 
 static int clk_rcg2_determine_rate(struct clk_hw *hw,
@@ -476,16 +408,117 @@ static int clk_rcg2_determine_floor_rate(struct clk_hw *hw,
 	return _freq_tbl_determine_rate(hw, rcg->freq_tbl, req, FLOOR);
 }
 
-static int clk_rcg2_set_duty_cycle(struct clk_hw *hw, struct clk_duty *duty);
-
-static int __clk_rcg2_configure(struct clk_rcg2 *rcg, const struct freq_tbl *f)
+static int clk_rcg2_fm_determine_rate(struct clk_hw *hw,
+				      struct clk_rate_request *req)
 {
-	u32 cfg, mask, d_val, not2d_val, n_minus_m;
+	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+
+	return _freq_tbl_fm_determine_rate(hw, rcg->freq_multi_tbl, req);
+}
+
+/**
+ * clk_rcg2_split_div() - Split multiplier that doesn't fit in n neither in pre_div.
+ *
+ * @multiplier: Multiplier to split between n and pre_div.
+ * @pre_div: Pointer to pre divisor value.
+ * @n: Pointer to n divisor value.
+ * @pre_div_max: Pre divisor maximum value.
+ */
+static inline void clk_rcg2_split_div(int multiplier, unsigned int *pre_div,
+				      u16 *n, unsigned int pre_div_max)
+{
+	*n = mult_frac(multiplier * *n, *pre_div, pre_div_max);
+	*pre_div = pre_div_max;
+}
+
+static void clk_rcg2_calc_mnd(u64 parent_rate, u64 rate, struct freq_tbl *f,
+			unsigned int mnd_max, unsigned int pre_div_max)
+{
+	int i = 2;
+	unsigned int pre_div = 1;
+	unsigned long rates_gcd, scaled_parent_rate;
+	u16 m, n = 1, n_candidate = 1, n_max;
+
+	rates_gcd = gcd(parent_rate, rate);
+	m = div64_u64(rate, rates_gcd);
+	scaled_parent_rate = div64_u64(parent_rate, rates_gcd);
+	while (scaled_parent_rate > (mnd_max + m) * pre_div_max) {
+		// we're exceeding divisor's range, trying lower scale.
+		if (m > 1) {
+			m--;
+			scaled_parent_rate = mult_frac(scaled_parent_rate, m, (m + 1));
+		} else {
+			// cannot lower scale, just set max divisor values.
+			f->n = mnd_max + m;
+			f->pre_div = pre_div_max;
+			f->m = m;
+			return;
+		}
+	}
+
+	n_max = m + mnd_max;
+
+	while (scaled_parent_rate > 1) {
+		while (scaled_parent_rate % i == 0) {
+			n_candidate *= i;
+			if (n_candidate < n_max)
+				n = n_candidate;
+			else if (pre_div * i < pre_div_max)
+				pre_div *= i;
+			else
+				clk_rcg2_split_div(i, &pre_div, &n, pre_div_max);
+
+			scaled_parent_rate /= i;
+		}
+		i++;
+	}
+
+	f->m = m;
+	f->n = n;
+	f->pre_div = pre_div > 1 ? pre_div : 0;
+}
+
+static int clk_rcg2_determine_gp_rate(struct clk_hw *hw,
+				   struct clk_rate_request *req)
+{
+	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+	struct freq_tbl f_tbl = {}, *f = &f_tbl;
+	int mnd_max = BIT(rcg->mnd_width) - 1;
+	int hid_max = BIT(rcg->hid_width) - 1;
+	struct clk_hw *parent;
+	u64 parent_rate;
+
+	parent = clk_hw_get_parent(hw);
+	parent_rate = clk_get_rate(parent->clk);
+	if (!parent_rate)
+		return -EINVAL;
+
+	clk_rcg2_calc_mnd(parent_rate, req->rate, f, mnd_max, hid_max / 2);
+	convert_to_reg_val(f);
+	req->rate = calc_rate(parent_rate, f->m, f->n, f->n, f->pre_div);
+
+	return 0;
+}
+
+static int __clk_rcg2_configure_parent(struct clk_rcg2 *rcg, u8 src, u32 *_cfg)
+{
 	struct clk_hw *hw = &rcg->clkr.hw;
-	int ret, index = qcom_find_src_index(hw, rcg->parent_map, f->src);
+	int index = qcom_find_src_index(hw, rcg->parent_map, src);
 
 	if (index < 0)
 		return index;
+
+	*_cfg &= ~CFG_SRC_SEL_MASK;
+	*_cfg |= rcg->parent_map[index].cfg << CFG_SRC_SEL_SHIFT;
+
+	return 0;
+}
+
+static int __clk_rcg2_configure_mnd(struct clk_rcg2 *rcg, const struct freq_tbl *f,
+				u32 *_cfg)
+{
+	u32 cfg, mask, d_val, not2d_val, n_minus_m;
+	int ret;
 
 	if (rcg->mnd_width && f->n) {
 		mask = BIT(rcg->mnd_width) - 1;
@@ -507,128 +540,88 @@ static int __clk_rcg2_configure(struct clk_rcg2 *rcg, const struct freq_tbl *f)
 
 		d_val = clamp_t(u32, d_val, f->m, n_minus_m);
 		not2d_val = ~d_val & mask;
-#if 0
+
 		ret = regmap_update_bits(rcg->clkr.regmap,
 				RCG_D_OFFSET(rcg), mask, not2d_val);
 		if (ret)
 			return ret;
-#else
-		printk(KERN_INFO "[IR-PWM]: %s: f->freq:%lu f->duty:%d\n", __func__, f->freq, f->duty);
-		if (f->duty) {
-			struct clk_duty duty;
-			duty.den = 100;
-			duty.num = f->duty;
-			clk_rcg2_set_duty_cycle(hw, &duty);
-		} else {
-			ret = regmap_update_bits(rcg->clkr.regmap,
-					RCG_D_OFFSET(rcg), mask, not2d_val);
-			if (ret)
-				return ret;
-		}
-
 	}
-#endif
 
 	mask = BIT(rcg->hid_width) - 1;
-	mask |= CFG_SRC_SEL_MASK | CFG_MODE_MASK | CFG_HW_CLK_CTRL_MASK;
+	mask |= CFG_MODE_MASK | CFG_HW_CLK_CTRL_MASK;
 	cfg = f->pre_div << CFG_SRC_DIV_SHIFT;
-	cfg |= rcg->parent_map[index].cfg << CFG_SRC_SEL_SHIFT;
 	if (rcg->mnd_width && f->n && (f->m != f->n))
 		cfg |= CFG_MODE_DUAL_EDGE;
-	if (rcg->flags & HW_CLK_CTRL_MODE)
+	if (rcg->hw_clk_ctrl)
 		cfg |= CFG_HW_CLK_CTRL_MASK;
 
-	rcg->configured_freq = f->freq;
+	*_cfg &= ~mask;
+	*_cfg |= cfg;
 
-	return regmap_update_bits(rcg->clkr.regmap, RCG_CFG_OFFSET(rcg),
-					mask, cfg);
+	return 0;
+}
+
+static int __clk_rcg2_configure(struct clk_rcg2 *rcg, const struct freq_tbl *f,
+				u32 *_cfg)
+{
+	int ret;
+
+	ret = __clk_rcg2_configure_parent(rcg, f->src, _cfg);
+	if (ret)
+		return ret;
+
+	ret = __clk_rcg2_configure_mnd(rcg, f, _cfg);
+	if (ret)
+		return ret;
+
+	return 0;
 }
 
 static int clk_rcg2_configure(struct clk_rcg2 *rcg, const struct freq_tbl *f)
 {
+	u32 cfg;
 	int ret;
 
-	ret = __clk_rcg2_configure(rcg, f);
+	ret = regmap_read(rcg->clkr.regmap, RCG_CFG_OFFSET(rcg), &cfg);
+	if (ret)
+		return ret;
+
+	ret = __clk_rcg2_configure(rcg, f, &cfg);
+	if (ret)
+		return ret;
+
+	ret = regmap_write(rcg->clkr.regmap, RCG_CFG_OFFSET(rcg), cfg);
 	if (ret)
 		return ret;
 
 	return update_config(rcg);
 }
 
-static void clk_rcg2_list_registers(struct seq_file *f, struct clk_hw *hw)
+static int clk_rcg2_configure_gp(struct clk_rcg2 *rcg, const struct freq_tbl *f)
 {
-	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
-	static struct clk_register_data *data;
-	int i, val;
+	u32 cfg;
+	int ret;
 
-	static struct clk_register_data data1[] = {
-		{"CMD_RCGR", 0x0},
-		{"CFG_RCGR", 0x4},
-		{ },
-	};
+	ret = regmap_read(rcg->clkr.regmap, RCG_CFG_OFFSET(rcg), &cfg);
+	if (ret)
+		return ret;
 
-	static struct clk_register_data data2[] = {
-		{"CMD_RCGR", 0x0},
-		{"CFG_RCGR", 0x4},
-		{"M_VAL", 0x8},
-		{"N_VAL", 0xC},
-		{"D_VAL", 0x10},
-		{ },
-	};
+	ret = __clk_rcg2_configure_mnd(rcg, f, &cfg);
+	if (ret)
+		return ret;
 
-	static struct clk_register_data data3[] = {
-		{"CMD_RCGR", 0x0},
-		{"CFG_RCGR", 0x4},
-		{"M_VAL", 0x8},
-		{"N_VAL", 0xC},
-		{"D_VAL", 0x10},
-		{"CMD_DFSR", 0x14},
-		{ },
-	};
+	ret = regmap_write(rcg->clkr.regmap, RCG_CFG_OFFSET(rcg), cfg);
+	if (ret)
+		return ret;
 
-	if (rcg->flags & DFS_SUPPORT)
-		data = data3;
-	else if (rcg->mnd_width)
-		data = data2;
-	else
-		data = data1;
-
-	for (i = 0; data[i].name != NULL; i++) {
-		regmap_read(rcg->clkr.regmap, (rcg->cmd_rcgr +
-				data[i].offset), &val);
-		clock_debug_output(f, "%20s: 0x%.8x\n", data[i].name, val);
-	}
-
-}
-
-/* Return the nth supported frequency for a given clock. */
-static long clk_rcg2_list_rate(struct clk_hw *hw, unsigned int n,
-		unsigned long fmax)
-{
-	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
-	const struct freq_tbl *f = rcg->freq_tbl;
-	size_t freq_tbl_size = 0;
-
-	if (!f)
-		return -ENXIO;
-
-	for (; f->freq; f++)
-		freq_tbl_size++;
-
-	if (n > freq_tbl_size - 1)
-		return -EINVAL;
-
-	return (rcg->freq_tbl + n)->freq;
+	return update_config(rcg);
 }
 
 static int __clk_rcg2_set_rate(struct clk_hw *hw, unsigned long rate,
 			       enum freq_policy policy)
 {
 	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
-	const struct freq_tbl *f, *f_curr;
-	int ret, curr_src_index, new_src_index;
-	struct clk_hw *curr_src = NULL, *new_src = NULL;
-	bool force_enabled = false;
+	const struct freq_tbl *f;
 
 	switch (policy) {
 	case FLOOR:
@@ -644,62 +637,31 @@ static int __clk_rcg2_set_rate(struct clk_hw *hw, unsigned long rate,
 	if (!f)
 		return -EINVAL;
 
-	/*
-	 * Return if the RCG is currently disabled. This configuration update
-	 * will happen as part of the RCG enable sequence.
-	 */
-	if (rcg->enable_safe_config && !clk_hw_is_prepared(hw)) {
-		rcg->current_freq = rate;
-		return 0;
-	}
+	return clk_rcg2_configure(rcg, f);
+}
 
-	if (rcg->flags & FORCE_ENABLE_RCG) {
-		rcg->current_freq = DIV_ROUND_CLOSEST_ULL(
-					clk_get_rate(hw->clk), 1000) * 1000;
-		if (rcg->current_freq == cxo_f.freq)
-			curr_src_index = 0;
-		else {
-			f_curr = qcom_find_freq(rcg->freq_tbl,
-							rcg->current_freq);
-			if (!f_curr)
-				return -EINVAL;
+static int __clk_rcg2_fm_set_rate(struct clk_hw *hw, unsigned long rate)
+{
+	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+	const struct freq_multi_tbl *f;
+	const struct freq_conf *conf;
+	struct freq_tbl f_tbl = {};
 
-			curr_src_index = qcom_find_src_index(hw,
-						rcg->parent_map, f_curr->src);
-		}
+	f = qcom_find_freq_multi(rcg->freq_multi_tbl, rate);
+	if (!f || !f->confs)
+		return -EINVAL;
 
-		new_src_index = qcom_find_src_index(hw, rcg->parent_map,
-							f->src);
+	conf = __clk_rcg2_select_conf(hw, f, rate);
+	if (IS_ERR(conf))
+		return PTR_ERR(conf);
 
-		curr_src = clk_hw_get_parent_by_index(hw, curr_src_index);
-		if (!curr_src)
-			return -EINVAL;
-		new_src = clk_hw_get_parent_by_index(hw, new_src_index);
-		if (!new_src)
-			return -EINVAL;
+	f_tbl.freq = f->freq;
+	f_tbl.src = conf->src;
+	f_tbl.pre_div = conf->pre_div;
+	f_tbl.m = conf->m;
+	f_tbl.n = conf->n;
 
-		/* The RCG could currently be disabled. Enable its parents. */
-		ret = prepare_enable_rcg_srcs(curr_src->clk, new_src->clk);
-		if (ret)
-			return ret;
-		force_enabled = clk_rcg2_is_force_enabled(hw);
-		if (!force_enabled)
-			clk_rcg2_set_force_enable(hw);
-	}
-
-	ret = clk_rcg2_configure(rcg, f);
-	if (ret)
-		return ret;
-
-	if (rcg->flags & FORCE_ENABLE_RCG) {
-		if (!force_enabled)
-			clk_rcg2_clear_force_enable(hw);
-		disable_unprepare_rcg_srcs(curr_src->clk, new_src->clk);
-	}
-
-	/* Update current frequency with the requested frequency. */
-	rcg->current_freq = rate;
-	return ret;
+	return clk_rcg2_configure(rcg, &f_tbl);
 }
 
 static int clk_rcg2_set_rate(struct clk_hw *hw, unsigned long rate,
@@ -708,10 +670,32 @@ static int clk_rcg2_set_rate(struct clk_hw *hw, unsigned long rate,
 	return __clk_rcg2_set_rate(hw, rate, CEIL);
 }
 
+static int clk_rcg2_set_gp_rate(struct clk_hw *hw, unsigned long rate,
+			    unsigned long parent_rate)
+{
+	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+	int mnd_max = BIT(rcg->mnd_width) - 1;
+	int hid_max = BIT(rcg->hid_width) - 1;
+	struct freq_tbl f_tbl = {}, *f = &f_tbl;
+	int ret;
+
+	clk_rcg2_calc_mnd(parent_rate, rate, f, mnd_max, hid_max / 2);
+	convert_to_reg_val(f);
+	ret = clk_rcg2_configure_gp(rcg, f);
+
+	return ret;
+}
+
 static int clk_rcg2_set_floor_rate(struct clk_hw *hw, unsigned long rate,
 				   unsigned long parent_rate)
 {
 	return __clk_rcg2_set_rate(hw, rate, FLOOR);
+}
+
+static int clk_rcg2_fm_set_rate(struct clk_hw *hw, unsigned long rate,
+				unsigned long parent_rate)
+{
+	return __clk_rcg2_fm_set_rate(hw, rate);
 }
 
 static int clk_rcg2_set_rate_and_parent(struct clk_hw *hw,
@@ -724,6 +708,12 @@ static int clk_rcg2_set_floor_rate_and_parent(struct clk_hw *hw,
 		unsigned long rate, unsigned long parent_rate, u8 index)
 {
 	return __clk_rcg2_set_rate(hw, rate, FLOOR);
+}
+
+static int clk_rcg2_fm_set_rate_and_parent(struct clk_hw *hw,
+		unsigned long rate, unsigned long parent_rate, u8 index)
+{
+	return __clk_rcg2_fm_set_rate(hw, rate);
 }
 
 static int clk_rcg2_get_duty_cycle(struct clk_hw *hw, struct clk_duty *duty)
@@ -765,7 +755,7 @@ static int clk_rcg2_get_duty_cycle(struct clk_hw *hw, struct clk_duty *duty)
 static int clk_rcg2_set_duty_cycle(struct clk_hw *hw, struct clk_duty *duty)
 {
 	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
-	u32 notn_m, n, m, d, not2d, mask, duty_per, cfg;
+	u32 notn_m, n, m, d, not2d, mask, cfg;
 	int ret;
 
 	/* Duty-cycle cannot be modified for non-MND RCGs */
@@ -784,10 +774,8 @@ static int clk_rcg2_set_duty_cycle(struct clk_hw *hw, struct clk_duty *duty)
 
 	n = (~(notn_m) + m) & mask;
 
-	duty_per = (duty->num * 100) / duty->den;
-
 	/* Calculate 2d value */
-	d = DIV_ROUND_CLOSEST(n * duty_per * 2, 100);
+	d = DIV_ROUND_CLOSEST(n * duty->num * 2, duty->den);
 
 	/*
 	 * Check bit widths of 2d. If D is too big reduce duty cycle.
@@ -810,108 +798,8 @@ static int clk_rcg2_set_duty_cycle(struct clk_hw *hw, struct clk_duty *duty)
 	return update_config(rcg);
 }
 
-static int clk_rcg2_enable(struct clk_hw *hw)
-{
-	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
-	unsigned long rate;
-	const struct freq_tbl *f;
-	int ret;
-
-	if (rcg->flags & FORCE_ENABLE_RCG)
-		clk_rcg2_set_force_enable(hw);
-
-	if (!rcg->enable_safe_config)
-		return 0;
-
-	/*
-	 * Switch from CXO to the stashed mux selection. Force enable and
-	 * disable the RCG while configuring it to safeguard against any update
-	 * signal coming from the downstream clock. The current parent has
-	 * already been prepared and enabled at this point, and the CXO source
-	 * is always on while APPS is online. Therefore, the RCG can safely be
-	 * switched.
-	 */
-	rate = rcg->current_freq;
-	f = qcom_find_freq(rcg->freq_tbl, rate);
-	if (!f)
-		return -EINVAL;
-
-	/*
-	 * If CXO is not listed as a supported frequency in the frequency
-	 * table, the above API would return the lowest supported frequency
-	 * instead. This will lead to incorrect configuration of the RCG.
-	 * Check if the RCG rate is CXO and configure it accordingly.
-	 */
-	if (rate == cxo_f.freq)
-		f = &cxo_f;
-
-	if (!(rcg->flags & FORCE_ENABLE_RCG))
-		clk_rcg2_set_force_enable(hw);
-
-	ret = clk_rcg2_configure(rcg, f);
-
-	if (!(rcg->flags & FORCE_ENABLE_RCG))
-		clk_rcg2_clear_force_enable(hw);
-
-	return ret;
-}
-
-static void clk_rcg2_disable(struct clk_hw *hw)
-{
-	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
-	int ret;
-
-	if (!rcg->enable_safe_config) {
-		if (rcg->flags & FORCE_ENABLE_RCG)
-			clk_rcg2_clear_force_enable(hw);
-		return;
-	}
-	/*
-	 * Park the RCG at a safe configuration - sourced off the CXO. This is
-	 * needed for 2 reasons: In the case of RCGs sourcing PSCBCs, due to a
-	 * default HW behavior, the RCG will turn on when its corresponding
-	 * GDSC is enabled. We might also have cases when the RCG might be left
-	 * enabled without the overlying SW knowing about it. This results from
-	 * hard to track cases of downstream clocks being left enabled. In both
-	 * these cases, scaling the RCG will fail since it's enabled but with
-	 * its sources cut off.
-	 *
-	 * Save mux select and switch to CXO. Force enable and disable the RCG
-	 * while configuring it to safeguard against any update signal coming
-	 * from the downstream clock. The current parent is still prepared and
-	 * enabled at this point, and the CXO source is always on while APPS is
-	 * online. Therefore, the RCG can safely be switched.
-	 */
-	clk_rcg2_set_force_enable(hw);
-	ret = clk_rcg2_configure(rcg, &cxo_f);
-	if (ret)
-		pr_err("%s: CXO configuration failed\n", clk_hw_get_name(hw));
-	clk_rcg2_clear_force_enable(hw);
-}
-
-static struct clk_regmap_ops clk_rcg2_regmap_ops = {
-	.list_rate = clk_rcg2_list_rate,
-	.list_registers = clk_rcg2_list_registers,
-};
-
-static int clk_rcg2_init(struct clk_hw *hw)
-{
-	struct clk_regmap *rclk = to_clk_regmap(hw);
-
-	if (!rclk->ops)
-		rclk->ops = &clk_rcg2_regmap_ops;
-
-	return 0;
-}
-
 const struct clk_ops clk_rcg2_ops = {
-	.prepare = clk_prepare_regmap,
-	.unprepare = clk_unprepare_regmap,
-	.pre_rate_change = clk_pre_change_regmap,
-	.post_rate_change = clk_post_change_regmap,
 	.is_enabled = clk_rcg2_is_enabled,
-	.enable = clk_rcg2_enable,
-	.disable = clk_rcg2_disable,
 	.get_parent = clk_rcg2_get_parent,
 	.set_parent = clk_rcg2_set_parent,
 	.recalc_rate = clk_rcg2_recalc_rate,
@@ -920,19 +808,23 @@ const struct clk_ops clk_rcg2_ops = {
 	.set_rate_and_parent = clk_rcg2_set_rate_and_parent,
 	.get_duty_cycle = clk_rcg2_get_duty_cycle,
 	.set_duty_cycle = clk_rcg2_set_duty_cycle,
-	.init = clk_rcg2_init,
-	.debug_init = clk_common_debug_init,
 };
 EXPORT_SYMBOL_GPL(clk_rcg2_ops);
 
-const struct clk_ops clk_rcg2_floor_ops = {
-	.prepare = clk_prepare_regmap,
-	.unprepare = clk_unprepare_regmap,
-	.pre_rate_change = clk_pre_change_regmap,
-	.post_rate_change = clk_post_change_regmap,
+const struct clk_ops clk_rcg2_gp_ops = {
 	.is_enabled = clk_rcg2_is_enabled,
-	.enable = clk_rcg2_enable,
-	.disable = clk_rcg2_disable,
+	.get_parent = clk_rcg2_get_parent,
+	.set_parent = clk_rcg2_set_parent,
+	.recalc_rate = clk_rcg2_recalc_rate,
+	.determine_rate = clk_rcg2_determine_gp_rate,
+	.set_rate = clk_rcg2_set_gp_rate,
+	.get_duty_cycle = clk_rcg2_get_duty_cycle,
+	.set_duty_cycle = clk_rcg2_set_duty_cycle,
+};
+EXPORT_SYMBOL_GPL(clk_rcg2_gp_ops);
+
+const struct clk_ops clk_rcg2_floor_ops = {
+	.is_enabled = clk_rcg2_is_enabled,
 	.get_parent = clk_rcg2_get_parent,
 	.set_parent = clk_rcg2_set_parent,
 	.recalc_rate = clk_rcg2_recalc_rate,
@@ -941,10 +833,28 @@ const struct clk_ops clk_rcg2_floor_ops = {
 	.set_rate_and_parent = clk_rcg2_set_floor_rate_and_parent,
 	.get_duty_cycle = clk_rcg2_get_duty_cycle,
 	.set_duty_cycle = clk_rcg2_set_duty_cycle,
-	.init = clk_rcg2_init,
-	.debug_init = clk_common_debug_init,
 };
 EXPORT_SYMBOL_GPL(clk_rcg2_floor_ops);
+
+const struct clk_ops clk_rcg2_fm_ops = {
+	.is_enabled = clk_rcg2_is_enabled,
+	.get_parent = clk_rcg2_get_parent,
+	.set_parent = clk_rcg2_set_parent,
+	.recalc_rate = clk_rcg2_recalc_rate,
+	.determine_rate = clk_rcg2_fm_determine_rate,
+	.set_rate = clk_rcg2_fm_set_rate,
+	.set_rate_and_parent = clk_rcg2_fm_set_rate_and_parent,
+	.get_duty_cycle = clk_rcg2_get_duty_cycle,
+	.set_duty_cycle = clk_rcg2_set_duty_cycle,
+};
+EXPORT_SYMBOL_GPL(clk_rcg2_fm_ops);
+
+const struct clk_ops clk_rcg2_mux_closest_ops = {
+	.determine_rate = __clk_mux_determine_rate_closest,
+	.get_parent = clk_rcg2_get_parent,
+	.set_parent = clk_rcg2_set_parent,
+};
+EXPORT_SYMBOL_GPL(clk_rcg2_mux_closest_ops);
 
 struct frac_entry {
 	int num;
@@ -1033,8 +943,6 @@ static int clk_edp_pixel_determine_rate(struct clk_hw *hw,
 
 	/* Force the correct parent */
 	req->best_parent_hw = clk_hw_get_parent_by_index(hw, index);
-	if (!req->best_parent_hw)
-		return -EINVAL;
 	req->best_parent_rate = clk_hw_get_rate(req->best_parent_hw);
 
 	if (req->best_parent_rate == 810000000)
@@ -1065,10 +973,6 @@ static int clk_edp_pixel_determine_rate(struct clk_hw *hw,
 }
 
 const struct clk_ops clk_edp_pixel_ops = {
-	.prepare = clk_prepare_regmap,
-	.unprepare = clk_unprepare_regmap,
-	.pre_rate_change = clk_pre_change_regmap,
-	.post_rate_change = clk_post_change_regmap,
 	.is_enabled = clk_rcg2_is_enabled,
 	.get_parent = clk_rcg2_get_parent,
 	.set_parent = clk_rcg2_set_parent,
@@ -1076,8 +980,6 @@ const struct clk_ops clk_edp_pixel_ops = {
 	.set_rate = clk_edp_pixel_set_rate,
 	.set_rate_and_parent = clk_edp_pixel_set_rate_and_parent,
 	.determine_rate = clk_edp_pixel_determine_rate,
-	.init = clk_rcg2_init,
-	.debug_init = clk_common_debug_init,
 };
 EXPORT_SYMBOL_GPL(clk_edp_pixel_ops);
 
@@ -1095,8 +997,6 @@ static int clk_byte_determine_rate(struct clk_hw *hw,
 		return -EINVAL;
 
 	req->best_parent_hw = p = clk_hw_get_parent_by_index(hw, index);
-	if (!p)
-		return -EINVAL;
 	req->best_parent_rate = parent_rate = clk_hw_round_rate(p, req->rate);
 
 	div = DIV_ROUND_UP((2 * parent_rate), req->rate) - 1;
@@ -1131,10 +1031,6 @@ static int clk_byte_set_rate_and_parent(struct clk_hw *hw,
 }
 
 const struct clk_ops clk_byte_ops = {
-	.prepare = clk_prepare_regmap,
-	.unprepare = clk_unprepare_regmap,
-	.pre_rate_change = clk_pre_change_regmap,
-	.post_rate_change = clk_post_change_regmap,
 	.is_enabled = clk_rcg2_is_enabled,
 	.get_parent = clk_rcg2_get_parent,
 	.set_parent = clk_rcg2_set_parent,
@@ -1142,8 +1038,6 @@ const struct clk_ops clk_byte_ops = {
 	.set_rate = clk_byte_set_rate,
 	.set_rate_and_parent = clk_byte_set_rate_and_parent,
 	.determine_rate = clk_byte_determine_rate,
-	.init = clk_rcg2_init,
-	.debug_init = clk_common_debug_init,
 };
 EXPORT_SYMBOL_GPL(clk_byte_ops);
 
@@ -1156,11 +1050,10 @@ static int clk_byte2_determine_rate(struct clk_hw *hw,
 	struct clk_hw *p;
 	unsigned long rate = req->rate;
 
-	p = req->best_parent_hw;
-
-	if (!p || rate == 0)
+	if (rate == 0)
 		return -EINVAL;
 
+	p = req->best_parent_hw;
 	req->best_parent_rate = parent_rate = clk_hw_round_rate(p, rate);
 
 	div = DIV_ROUND_UP((2 * parent_rate), rate) - 1;
@@ -1208,10 +1101,6 @@ static int clk_byte2_set_rate_and_parent(struct clk_hw *hw,
 }
 
 const struct clk_ops clk_byte2_ops = {
-	.prepare = clk_prepare_regmap,
-	.unprepare = clk_unprepare_regmap,
-	.pre_rate_change = clk_pre_change_regmap,
-	.post_rate_change = clk_post_change_regmap,
 	.is_enabled = clk_rcg2_is_enabled,
 	.get_parent = clk_rcg2_get_parent,
 	.set_parent = clk_rcg2_set_parent,
@@ -1219,8 +1108,6 @@ const struct clk_ops clk_byte2_ops = {
 	.set_rate = clk_byte2_set_rate,
 	.set_rate_and_parent = clk_byte2_set_rate_and_parent,
 	.determine_rate = clk_byte2_determine_rate,
-	.init = clk_rcg2_init,
-	.debug_init = clk_common_debug_init,
 };
 EXPORT_SYMBOL_GPL(clk_byte2_ops);
 
@@ -1239,9 +1126,6 @@ static int clk_pixel_determine_rate(struct clk_hw *hw,
 	unsigned long request, src_rate;
 	int delta = 100000;
 	const struct frac_entry *frac = frac_table_pixel;
-
-	if (!req->best_parent_hw)
-		return -EINVAL;
 
 	for (; frac->num; frac++) {
 		request = (req->rate * frac->den) / frac->num;
@@ -1308,10 +1192,6 @@ static int clk_pixel_set_rate_and_parent(struct clk_hw *hw, unsigned long rate,
 }
 
 const struct clk_ops clk_pixel_ops = {
-	.prepare = clk_prepare_regmap,
-	.unprepare = clk_unprepare_regmap,
-	.pre_rate_change = clk_pre_change_regmap,
-	.post_rate_change = clk_post_change_regmap,
 	.is_enabled = clk_rcg2_is_enabled,
 	.get_parent = clk_rcg2_get_parent,
 	.set_parent = clk_rcg2_set_parent,
@@ -1319,15 +1199,13 @@ const struct clk_ops clk_pixel_ops = {
 	.set_rate = clk_pixel_set_rate,
 	.set_rate_and_parent = clk_pixel_set_rate_and_parent,
 	.determine_rate = clk_pixel_determine_rate,
-	.init = clk_rcg2_init,
-	.debug_init = clk_common_debug_init,
 };
 EXPORT_SYMBOL_GPL(clk_pixel_ops);
 
 static int clk_gfx3d_determine_rate(struct clk_hw *hw,
 				    struct clk_rate_request *req)
 {
-	struct clk_rate_request parent_req = { };
+	struct clk_rate_request parent_req = { .min_rate = 0, .max_rate = ULONG_MAX };
 	struct clk_rcg2_gfx3d *cgfx = to_clk_rcg2_gfx3d(hw);
 	struct clk_hw *xo, *p0, *p1, *p2;
 	unsigned long p0_rate;
@@ -1346,8 +1224,6 @@ static int clk_gfx3d_determine_rate(struct clk_hw *hw,
 		return -EINVAL;
 
 	xo = clk_hw_get_parent_by_index(hw, 0);
-	if (!xo)
-		return -EINVAL;
 	if (req->rate == clk_hw_get_rate(xo)) {
 		req->best_parent_hw = xo;
 		return 0;
@@ -1379,6 +1255,16 @@ static int clk_gfx3d_determine_rate(struct clk_hw *hw,
 		req->best_parent_hw = p2;
 	}
 
+	clk_hw_get_rate_range(req->best_parent_hw,
+			      &parent_req.min_rate, &parent_req.max_rate);
+
+	if (req->min_rate > parent_req.min_rate)
+		parent_req.min_rate = req->min_rate;
+
+	if (req->max_rate < parent_req.max_rate)
+		parent_req.max_rate = req->max_rate;
+
+	parent_req.best_parent_hw = req->best_parent_hw;
 	ret = __clk_determine_rate(req->best_parent_hw, &parent_req);
 	if (ret)
 		return ret;
@@ -1421,10 +1307,6 @@ static int clk_gfx3d_set_rate(struct clk_hw *hw, unsigned long rate,
 }
 
 const struct clk_ops clk_gfx3d_ops = {
-	.prepare = clk_prepare_regmap,
-	.unprepare = clk_unprepare_regmap,
-	.pre_rate_change = clk_pre_change_regmap,
-	.post_rate_change = clk_post_change_regmap,
 	.is_enabled = clk_rcg2_is_enabled,
 	.get_parent = clk_rcg2_get_parent,
 	.set_parent = clk_rcg2_set_parent,
@@ -1432,10 +1314,39 @@ const struct clk_ops clk_gfx3d_ops = {
 	.set_rate = clk_gfx3d_set_rate,
 	.set_rate_and_parent = clk_gfx3d_set_rate_and_parent,
 	.determine_rate = clk_gfx3d_determine_rate,
-	.init = clk_rcg2_init,
-	.debug_init = clk_common_debug_init,
 };
 EXPORT_SYMBOL_GPL(clk_gfx3d_ops);
+
+static int clk_rcg2_set_force_enable(struct clk_hw *hw)
+{
+	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+	const char *name = clk_hw_get_name(hw);
+	int ret, count;
+
+	ret = regmap_update_bits(rcg->clkr.regmap, rcg->cmd_rcgr + CMD_REG,
+				 CMD_ROOT_EN, CMD_ROOT_EN);
+	if (ret)
+		return ret;
+
+	/* wait for RCG to turn ON */
+	for (count = 500; count > 0; count--) {
+		if (clk_rcg2_is_enabled(hw))
+			return 0;
+
+		udelay(1);
+	}
+
+	pr_err("%s: RCG did not turn on\n", name);
+	return -ETIMEDOUT;
+}
+
+static int clk_rcg2_clear_force_enable(struct clk_hw *hw)
+{
+	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+
+	return regmap_update_bits(rcg->clkr.regmap, rcg->cmd_rcgr + CMD_REG,
+					CMD_ROOT_EN, 0);
+}
 
 static int
 clk_rcg2_shared_force_enable_clear(struct clk_hw *hw, const struct freq_tbl *f)
@@ -1454,30 +1365,57 @@ clk_rcg2_shared_force_enable_clear(struct clk_hw *hw, const struct freq_tbl *f)
 	return clk_rcg2_clear_force_enable(hw);
 }
 
-static int clk_rcg2_shared_set_rate(struct clk_hw *hw, unsigned long rate,
-				    unsigned long parent_rate)
+static int __clk_rcg2_shared_set_rate(struct clk_hw *hw, unsigned long rate,
+				      unsigned long parent_rate,
+				      enum freq_policy policy)
 {
 	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
 	const struct freq_tbl *f;
 
-	f = qcom_find_freq(rcg->freq_tbl, rate);
-	if (!f)
+	switch (policy) {
+	case FLOOR:
+		f = qcom_find_freq_floor(rcg->freq_tbl, rate);
+		break;
+	case CEIL:
+		f = qcom_find_freq(rcg->freq_tbl, rate);
+		break;
+	default:
 		return -EINVAL;
+	}
 
 	/*
-	 * In case clock is disabled, update the CFG, M, N and D registers
-	 * and don't hit the update bit of CMD register.
+	 * In case clock is disabled, update the M, N and D registers, cache
+	 * the CFG value in parked_cfg and don't hit the update bit of CMD
+	 * register.
 	 */
-	if (!__clk_is_enabled(hw->clk))
-		return __clk_rcg2_configure(rcg, f);
+	if (!clk_hw_is_enabled(hw))
+		return __clk_rcg2_configure(rcg, f, &rcg->parked_cfg);
 
 	return clk_rcg2_shared_force_enable_clear(hw, f);
+}
+
+static int clk_rcg2_shared_set_rate(struct clk_hw *hw, unsigned long rate,
+				    unsigned long parent_rate)
+{
+	return __clk_rcg2_shared_set_rate(hw, rate, parent_rate, CEIL);
 }
 
 static int clk_rcg2_shared_set_rate_and_parent(struct clk_hw *hw,
 		unsigned long rate, unsigned long parent_rate, u8 index)
 {
-	return clk_rcg2_shared_set_rate(hw, rate, parent_rate);
+	return __clk_rcg2_shared_set_rate(hw, rate, parent_rate, CEIL);
+}
+
+static int clk_rcg2_shared_set_floor_rate(struct clk_hw *hw, unsigned long rate,
+					  unsigned long parent_rate)
+{
+	return __clk_rcg2_shared_set_rate(hw, rate, parent_rate, FLOOR);
+}
+
+static int clk_rcg2_shared_set_floor_rate_and_parent(struct clk_hw *hw,
+		unsigned long rate, unsigned long parent_rate, u8 index)
+{
+	return __clk_rcg2_shared_set_rate(hw, rate, parent_rate, FLOOR);
 }
 
 static int clk_rcg2_shared_enable(struct clk_hw *hw)
@@ -1493,6 +1431,11 @@ static int clk_rcg2_shared_enable(struct clk_hw *hw)
 	if (ret)
 		return ret;
 
+	/* Write back the stored configuration corresponding to current rate */
+	ret = regmap_write(rcg->clkr.regmap, rcg->cmd_rcgr + CFG_REG, rcg->parked_cfg);
+	if (ret)
+		return ret;
+
 	ret = update_config(rcg);
 	if (ret)
 		return ret;
@@ -1503,13 +1446,12 @@ static int clk_rcg2_shared_enable(struct clk_hw *hw)
 static void clk_rcg2_shared_disable(struct clk_hw *hw)
 {
 	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
-	u32 cfg;
 
 	/*
 	 * Store current configuration as switching to safe source would clear
 	 * the SRC and DIV of CFG register
 	 */
-	regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + CFG_REG, &cfg);
+	regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + CFG_REG, &rcg->parked_cfg);
 
 	/*
 	 * Park the RCG at a safe configuration - sourced off of safe source.
@@ -1527,31 +1469,134 @@ static void clk_rcg2_shared_disable(struct clk_hw *hw)
 	update_config(rcg);
 
 	clk_rcg2_clear_force_enable(hw);
+}
 
-	/* Write back the stored configuration corresponding to current rate */
-	regmap_write(rcg->clkr.regmap, rcg->cmd_rcgr + CFG_REG, cfg);
+static u8 clk_rcg2_shared_get_parent(struct clk_hw *hw)
+{
+	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+
+	/* If the shared rcg is parked use the cached cfg instead */
+	if (!clk_hw_is_enabled(hw))
+		return __clk_rcg2_get_parent(hw, rcg->parked_cfg);
+
+	return clk_rcg2_get_parent(hw);
+}
+
+static int clk_rcg2_shared_set_parent(struct clk_hw *hw, u8 index)
+{
+	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+
+	/* If the shared rcg is parked only update the cached cfg */
+	if (!clk_hw_is_enabled(hw)) {
+		rcg->parked_cfg &= ~CFG_SRC_SEL_MASK;
+		rcg->parked_cfg |= rcg->parent_map[index].cfg << CFG_SRC_SEL_SHIFT;
+
+		return 0;
+	}
+
+	return clk_rcg2_set_parent(hw, index);
+}
+
+static unsigned long
+clk_rcg2_shared_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
+{
+	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+
+	/* If the shared rcg is parked use the cached cfg instead */
+	if (!clk_hw_is_enabled(hw))
+		return __clk_rcg2_recalc_rate(hw, parent_rate, rcg->parked_cfg);
+
+	return clk_rcg2_recalc_rate(hw, parent_rate);
+}
+
+static int clk_rcg2_shared_init(struct clk_hw *hw)
+{
+	/*
+	 * This does a few things:
+	 *
+	 *  1. Sets rcg->parked_cfg to reflect the value at probe so that the
+	 *     proper parent is reported from clk_rcg2_shared_get_parent().
+	 *
+	 *  2. Clears the force enable bit of the RCG because we rely on child
+	 *     clks (branches) to turn the RCG on/off with a hardware feedback
+	 *     mechanism and only set the force enable bit in the RCG when we
+	 *     want to make sure the clk stays on for parent switches or
+	 *     parking.
+	 *
+	 *  3. Parks shared RCGs on the safe source at registration because we
+	 *     can't be certain that the parent clk will stay on during boot,
+	 *     especially if the parent is shared. If this RCG is enabled at
+	 *     boot, and the parent is turned off, the RCG will get stuck on. A
+	 *     GDSC can wedge if is turned on and the RCG is stuck on because
+	 *     the GDSC's controller will hang waiting for the clk status to
+	 *     toggle on when it never does.
+	 *
+	 * The safest option here is to "park" the RCG at init so that the clk
+	 * can never get stuck on or off. This ensures the GDSC can't get
+	 * wedged.
+	 */
+	clk_rcg2_shared_disable(hw);
+
+	return 0;
 }
 
 const struct clk_ops clk_rcg2_shared_ops = {
-	.prepare = clk_prepare_regmap,
-	.unprepare = clk_unprepare_regmap,
-	.pre_rate_change = clk_pre_change_regmap,
-	.post_rate_change = clk_post_change_regmap,
+	.init = clk_rcg2_shared_init,
 	.enable = clk_rcg2_shared_enable,
 	.disable = clk_rcg2_shared_disable,
-	.get_parent = clk_rcg2_get_parent,
-	.set_parent = clk_rcg2_set_parent,
-	.recalc_rate = clk_rcg2_recalc_rate,
+	.get_parent = clk_rcg2_shared_get_parent,
+	.set_parent = clk_rcg2_shared_set_parent,
+	.recalc_rate = clk_rcg2_shared_recalc_rate,
 	.determine_rate = clk_rcg2_determine_rate,
 	.set_rate = clk_rcg2_shared_set_rate,
 	.set_rate_and_parent = clk_rcg2_shared_set_rate_and_parent,
-	.init = clk_rcg2_init,
-	.debug_init = clk_common_debug_init,
 };
 EXPORT_SYMBOL_GPL(clk_rcg2_shared_ops);
 
+const struct clk_ops clk_rcg2_shared_floor_ops = {
+	.enable = clk_rcg2_shared_enable,
+	.disable = clk_rcg2_shared_disable,
+	.get_parent = clk_rcg2_shared_get_parent,
+	.set_parent = clk_rcg2_shared_set_parent,
+	.recalc_rate = clk_rcg2_shared_recalc_rate,
+	.determine_rate = clk_rcg2_determine_floor_rate,
+	.set_rate = clk_rcg2_shared_set_floor_rate,
+	.set_rate_and_parent = clk_rcg2_shared_set_floor_rate_and_parent,
+};
+EXPORT_SYMBOL_GPL(clk_rcg2_shared_floor_ops);
+
+static int clk_rcg2_shared_no_init_park(struct clk_hw *hw)
+{
+	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+
+	/*
+	 * Read the config register so that the parent is properly mapped at
+	 * registration time.
+	 */
+	regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + CFG_REG, &rcg->parked_cfg);
+
+	return 0;
+}
+
+/*
+ * Like clk_rcg2_shared_ops but skip the init so that the clk frequency is left
+ * unchanged at registration time.
+ */
+const struct clk_ops clk_rcg2_shared_no_init_park_ops = {
+	.init = clk_rcg2_shared_no_init_park,
+	.enable = clk_rcg2_shared_enable,
+	.disable = clk_rcg2_shared_disable,
+	.get_parent = clk_rcg2_shared_get_parent,
+	.set_parent = clk_rcg2_shared_set_parent,
+	.recalc_rate = clk_rcg2_shared_recalc_rate,
+	.determine_rate = clk_rcg2_determine_rate,
+	.set_rate = clk_rcg2_shared_set_rate,
+	.set_rate_and_parent = clk_rcg2_shared_set_rate_and_parent,
+};
+EXPORT_SYMBOL_GPL(clk_rcg2_shared_no_init_park_ops);
+
 /* Common APIs to be used for DFS based RCGR */
-static int clk_rcg2_dfs_populate_freq(struct clk_hw *hw, unsigned int l,
+static void clk_rcg2_dfs_populate_freq(struct clk_hw *hw, unsigned int l,
 				       struct freq_tbl *f)
 {
 	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
@@ -1575,8 +1620,6 @@ static int clk_rcg2_dfs_populate_freq(struct clk_hw *hw, unsigned int l,
 		if (src == rcg->parent_map[i].cfg) {
 			f->src = rcg->parent_map[i].src;
 			p = clk_hw_get_parent_by_index(&rcg->clkr.hw, i);
-			if (!p)
-				return -EINVAL;
 			prate = clk_hw_get_rate(p);
 		}
 	}
@@ -1599,13 +1642,12 @@ static int clk_rcg2_dfs_populate_freq(struct clk_hw *hw, unsigned int l,
 	}
 
 	f->freq = calc_rate(prate, f->m, f->n, mode, f->pre_div);
-	return 0;
 }
 
 static int clk_rcg2_dfs_populate_freq_table(struct clk_rcg2 *rcg)
 {
 	struct freq_tbl *freq_tbl;
-	int i, ret;
+	int i;
 
 	/* Allocate space for 1 extra since table is NULL terminated */
 	freq_tbl = kcalloc(MAX_PERF_LEVEL + 1, sizeof(*freq_tbl), GFP_KERNEL);
@@ -1613,13 +1655,10 @@ static int clk_rcg2_dfs_populate_freq_table(struct clk_rcg2 *rcg)
 		return -ENOMEM;
 	rcg->freq_tbl = freq_tbl;
 
-	for (i = 0; i < MAX_PERF_LEVEL; i++) {
-		ret =
+	for (i = 0; i < MAX_PERF_LEVEL; i++)
 		clk_rcg2_dfs_populate_freq(&rcg->clkr.hw, i, freq_tbl + i);
-		if (ret)
-			return ret;
-	}
-	return ret;
+
+	return 0;
 }
 
 static int clk_rcg2_dfs_determine_rate(struct clk_hw *hw,
@@ -1688,16 +1727,10 @@ clk_rcg2_dfs_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 }
 
 static const struct clk_ops clk_rcg2_dfs_ops = {
-	.prepare = clk_prepare_regmap,
-	.unprepare = clk_unprepare_regmap,
-	.pre_rate_change = clk_pre_change_regmap,
-	.post_rate_change = clk_post_change_regmap,
 	.is_enabled = clk_rcg2_is_enabled,
 	.get_parent = clk_rcg2_get_parent,
 	.determine_rate = clk_rcg2_dfs_determine_rate,
 	.recalc_rate = clk_rcg2_dfs_recalc_rate,
-	.init = clk_rcg2_init,
-	.debug_init = clk_common_debug_init,
 };
 
 static int clk_rcg2_enable_dfs(const struct clk_rcg_dfs_data *data,
@@ -1707,8 +1740,6 @@ static int clk_rcg2_enable_dfs(const struct clk_rcg_dfs_data *data,
 	struct clk_init_data *init = data->init;
 	u32 val;
 	int ret;
-
-	rcg->flags |= DFS_SUPPORT;
 
 	ret = regmap_read(regmap, rcg->cmd_rcgr + SE_CMD_DFSR_OFFSET, &val);
 	if (ret)
@@ -1817,10 +1848,6 @@ static int clk_rcg2_dp_determine_rate(struct clk_hw *hw,
 }
 
 const struct clk_ops clk_dp_ops = {
-	.prepare = clk_prepare_regmap,
-	.unprepare = clk_unprepare_regmap,
-	.pre_rate_change = clk_pre_change_regmap,
-	.post_rate_change = clk_post_change_regmap,
 	.is_enabled = clk_rcg2_is_enabled,
 	.get_parent = clk_rcg2_get_parent,
 	.set_parent = clk_rcg2_set_parent,
@@ -1828,7 +1855,5 @@ const struct clk_ops clk_dp_ops = {
 	.set_rate = clk_rcg2_dp_set_rate,
 	.set_rate_and_parent = clk_rcg2_dp_set_rate_and_parent,
 	.determine_rate = clk_rcg2_dp_determine_rate,
-	.init = clk_rcg2_init,
-	.debug_init = clk_common_debug_init,
 };
 EXPORT_SYMBOL_GPL(clk_dp_ops);

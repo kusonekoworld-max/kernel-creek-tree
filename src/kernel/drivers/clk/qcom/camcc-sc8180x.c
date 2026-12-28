@@ -2868,7 +2868,7 @@ static int cam_cc_sc8180x_probe(struct platform_device *pdev)
 	qcom_branch_set_clk_en(regmap, 0xc1e4); /* CAM_CC_GDSC_CLK */
 	qcom_branch_set_clk_en(regmap, 0xc200); /* CAM_CC_SLEEP_CLK */
 
-	ret = qcom_cc_really_probe(&pdev->dev, &cam_cc_sc8180x_desc, regmap);
+	ret = qcom_cc_really_probe(pdev, &cam_cc_sc8180x_desc, regmap);
 
 	pm_runtime_put(&pdev->dev);
 

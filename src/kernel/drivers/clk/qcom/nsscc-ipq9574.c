@@ -3088,7 +3088,7 @@ static int nss_cc_ipq9574_probe(struct platform_device *pdev)
 
 	clk_alpha_pll_configure(&ubi32_pll_main, regmap, &ubi32_pll_config);
 
-	ret = qcom_cc_really_probe(&pdev->dev, &nss_cc_ipq9574_desc, regmap);
+	ret = qcom_cc_really_probe(pdev, &nss_cc_ipq9574_desc, regmap);
 	pm_runtime_put(&pdev->dev);
 
 	return ret;

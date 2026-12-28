@@ -3613,7 +3613,7 @@ static int gcc_qcs8300_probe(struct platform_device *pdev)
 	/* FORCE_MEM_CORE_ON for ufs phy ice core clocks */
 	qcom_branch_set_force_mem_core(regmap, gcc_ufs_phy_ice_core_clk, true);
 
-	return qcom_cc_really_probe(&pdev->dev, &gcc_qcs8300_desc, regmap);
+	return qcom_cc_really_probe(pdev, &gcc_qcs8300_desc, regmap);
 }
 
 static struct platform_driver gcc_qcs8300_driver = {
