@@ -129,8 +129,38 @@ Build-tested:
 - The generated vendor build.prop carries `ro.hardware.vulkan=freedreno` when
   `TARGET_VULKAN_DRIVER=freedreno` is exported, and `adreno` otherwise.
 
-Not tested: boot, Vulkan enumeration, GLES/Vulkan rendering on the phone. No device was
-attached to the build machine. Until that is done the default stays `adreno`.
+### 6b. Mesa freedreno GL/ES + Turnip build (2027-01-01, second session)
+
+A real Mesa 27.0.0-devel userspace stack for Adreno 610 over KGSL was built from
+`lfdevs/mesa-for-android-container` `dev/adreno-main` — the only public Mesa that adds a
+freedreno Gallium **KGSL winsys** (`src/freedreno/drm/kgsl/*`, wired via
+`-Dfreedreno-kmds=kgsl`). The repo also has `GPUId(610)` in `freedreno_devices.py`.
+
+Cross build: NDK aarch64 (android-35), `-Dgallium-drivers=freedreno,zink
+-Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dplatforms=android -Dandroid-stub=true
+-Degl=enabled -Dgles2=enabled -Dgles1=enabled -Dglx=disabled -Dgbm=disabled
+-Dlibunwind=disabled -Dllvm=disabled`. Issues hit and fixed: glslang >= 12.2 (built
+host glslang 16.2 from AOSP `external/glslang`), `-Wno-c++11-narrowing` for the newer
+NDK clang, `-DFD_BO_NO_HARDPIN=1` for the freedreno a6xx code, static aarch64 `libdrm.a`
+built from AOSP `external/libdrm` for the link, `patchelf --set-rpath '$ORIGIN'` so
+`libgallium_dri.so` resolves next to the EGL/GLES shims.
+
+Outcome (in `synk/device/xiaomi/creek/gg/`, committed to `android_device_xiaomi_creek`
+`17.0` as `0bf8869`):
+
+- `vendor/lib64/egl/libEGL_freedreno.so`, `libGLESv1_CM_freedreno.so`,
+  `libGLESv2_freedreno.so`, `libgallium_dri.so` (18 MB, references `/dev/kgsl-3d0`,
+  `FD_FORCE_KGSL`, contains both `freedreno` and `zink` drivers).
+- `vendor/lib64/hw/vulkan.freedreno.so` (Turnip, exports `HMI`, 10.5 MB).
+- `vendor/etc/vulkan/icd.d/freedreno_icd.aarch64.json`.
+- New switch `TARGET_GFX_DRIVER=freedreno` in `device.mk` sets both
+  `ro.hardware.egl=freedreno` and `ro.hardware.vulkan=freedreno` and copies the libs;
+  the default stays the stock Adreno blob set (`ro.hardware.egl=adreno`,
+  `ro.hardware.vulkan=adreno`). SELinux file_contexts added for all five libs.
+
+So GL/GLES now targets freedreno (with zink as a fallback Gallium driver) instead of
+Zink-on-Turnip only. This is **compile-verified, not boot- or GPU-verified**: no phone
+was attached, so nothing has run on hardware yet.
 
 ## 7. Practical route to a working Mesa stack today
 
