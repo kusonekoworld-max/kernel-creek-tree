@@ -1,0 +1,17 @@
+kernel_platform/out-gki/
+kernel_platform/out-release/
+kernel_platform/logs/
+kernel_platform/payload_mods/
+kernel_platform/tpmods/
+kernel_platform/ak3_work/
+kernel_platform/stage1_modules.tar.gz
+kernel_platform/vdlkm_*.img
+kernel_platform/.wrap_bin/
+*.o
+*.ko
+*.cmd
+*.a
+*.mod
+*.mod.c
+*.symvers
+.tmp_*
