@@ -4,7 +4,7 @@ set -euo pipefail
 # Expected environment inputs (overridable):
 #   WS_ROOT          Root containing common/, soc/, qcom-modules/, vendor/, BakaSU/, ci/
 #   CI_ROOT          Path to ci/ (scripts/, assets/, ak3_template/, docs/)
-#   VARIANT          "bakasu" (default) or "noksu"
+#   VARIANT          "bakasu" (default), "kowsu", "ksunext", "sukisu", "ksu" or "noksu"
 #   LTO_MODE         "full" (default), "thin", or "none"
 #   LOCALVERSION     e.g. "-tapas-v1.0"
 #   CLANG_BIN        Path to clang-r584948c/bin
@@ -26,8 +26,10 @@ OUT_DIR="${OUT_DIR:-$WS_ROOT/out-release}"
 
 VARIANT="${VARIANT:-bakasu}"
 LTO_MODE="${LTO_MODE:-full}"
-LOCALVERSION="${LOCALVERSION:--FirstKernel}"
+LOCALVERSION="${LOCALVERSION:--android17-8-gauto}"
 STAGE="${STAGE:-all}"
+# Kernel version from the Makefile (ACK updates change it); both stages check it
+KV="$(awk '/^VERSION =/{v=$3} /^PATCHLEVEL =/{p=$3} /^SUBLEVEL =/{s=$3} END{print v"."p"."s}' "$COMMON/Makefile")"
 if [ "$LOCALVERSION" = "-android17-8-gauto" ] || [ "$LOCALVERSION" = "-android17-8" ]; then
   GSHA="$(git -C "$WS_ROOT" rev-parse --short=12 HEAD 2>/dev/null || echo '000000000000')"
   LOCALVERSION="-android17-8-g${GSHA}"
@@ -37,6 +39,7 @@ JOBS="${JOBS:-$(nproc)}"
 BUILD_JOBS="${BUILD_JOBS:-$(( JOBS > 2 ? JOBS - 1 : JOBS ))}"
 
 run_nice() {
+  if [ "${NO_NICE:-0}" = 1 ]; then "$@"; return; fi
   if command -v ionice >/dev/null 2>&1; then
     nice -n 10 ionice -c 2 -n 7 "$@"
   else
@@ -63,7 +66,10 @@ which clang ld.lld make pahole mkfs.erofs
 make --version | head -n 2
 CLANG_VER_STR="$(clang --version | head -n 2)"
 echo "$CLANG_VER_STR"
-if echo "$CLANG_VER_STR" | grep -qi "Ubuntu clang" || ! echo "$CLANG_VER_STR" | grep -q "Android"; then
+if [ "${ALLOW_ANY_CLANG:-0}" = 1 ]; then
+  # the workflow's "clang" input picked a toolchain other than the pinned AOSP r584948c
+  echo "NOTE: ALLOW_ANY_CLANG=1, using: $(echo "$CLANG_VER_STR" | head -n 1)"
+elif echo "$CLANG_VER_STR" | grep -qi "Ubuntu clang" || ! echo "$CLANG_VER_STR" | grep -q "Android"; then
   echo "ERROR: Expected AOSP Android clang (r584948c), got: $CLANG_VER_STR" >&2
   exit 1
 fi
@@ -102,9 +108,13 @@ mkdir -p "$PAYLOAD" "$TPMODS" "$LOGDIR"
 
 case "$VARIANT" in
   bakasu) VAR_LABEL="BakaSU-SUSFS" ;;
+  kowsu)  VAR_LABEL="KowSU" ;;
+  sukisu) VAR_LABEL="SukiSU-Ultra" ;;
+  ksunext) VAR_LABEL="KernelSU-Next" ;;
+  ksu)    VAR_LABEL="KernelSU" ;;
   noksu)  VAR_LABEL="NoKSU" ;;
   *)
-    echo "ERROR: Invalid VARIANT=$VARIANT (expected bakasu|noksu)" >&2
+    echo "ERROR: Invalid VARIANT=$VARIANT (expected bakasu|kowsu|ksunext|sukisu|ksu|noksu)" >&2
     exit 1
     ;;
 esac
@@ -120,8 +130,6 @@ case "$LTO_MODE" in
 esac
 
 if [ "$STAGE" = "all" ] || [ "$STAGE" = "gki" ]; then
-# Kernel version from the Makefile (ACK updates change it)
-KV="$(awk '/^VERSION =/{v=$3} /^PATCHLEVEL =/{p=$3} /^SUBLEVEL =/{s=$3} END{print v"."p"."s}' "$COMMON/Makefile")"
 echo "=== Phase 1: Configure GKI ${KV} (VARIANT=$VARIANT, LTO=$LTO_MODE, LOCALVERSION=$LOCALVERSION) ==="
 cp -f "$ASSETS/gki_618.config" "$OUT/.config"
 "$COMMON/scripts/config" --file "$OUT/.config" \
@@ -145,6 +153,7 @@ cp -f "$ASSETS/gki_618.config" "$OUT/.config"
   --set-str DEFAULT_NET_SCH "fq" \
   --enable MEMCG \
   --enable MEMCG_V1 \
+  --enable TMPFS_POSIX_ACL \
   --enable LRU_GEN \
   --enable LRU_GEN_ENABLED \
   --enable SM6225_MM_CUSHION \
@@ -166,7 +175,14 @@ cp -f "$ASSETS/gki_618.config" "$OUT/.config"
   --enable NETFILTER_XT_TARGET_HL
 
 case "$VARIANT" in
-  bakasu)
+  kowsu|ksunext|ksu)
+    # these hook syscalls themselves: no SUSFS, no manual hooks
+    "$COMMON/scripts/config" --file "$OUT/.config" \
+      --enable KSU \
+      --disable KSU_DEBUG \
+      --disable KSU_SUSFS
+    ;;
+  bakasu|sukisu)
     "$COMMON/scripts/config" --file "$OUT/.config" \
       --enable KSU \
       --disable KSU_TRACEPOINT_HOOK \
@@ -177,13 +193,13 @@ case "$VARIANT" in
       --enable KSU_SUSFS_SUS_KSTAT \
       --enable KSU_SUSFS_SPOOF_UNAME \
       --enable KSU_SUSFS_ENABLE_LOG \
-      --enable KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+      --disable KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
       --enable KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
       --enable KSU_SUSFS_OPEN_REDIRECT \
       --enable KSU_SUSFS_SUS_MAP \
-      --disable KSU_SUSFS_PRIORITY_UID_FILTER \
+      --enable KSU_SUSFS_PRIORITY_UID_FILTER \
       --enable KSU_MULTI_MANAGER_SUPPORT
-    VAR_LABEL="BakaSU-SUSFS"
+    [ "$VARIANT" = sukisu ] && VAR_LABEL="SukiSU-Ultra" || VAR_LABEL="BakaSU-SUSFS"
     ;;
   noksu)
     "$COMMON/scripts/config" --file "$OUT/.config" \
@@ -196,7 +212,7 @@ case "$VARIANT" in
     VAR_LABEL="NoKSU"
     ;;
   *)
-    echo "ERROR: Invalid VARIANT=$VARIANT (expected bakasu|noksu)" >&2
+    echo "ERROR: Invalid VARIANT=$VARIANT (expected bakasu|kowsu|ksunext|sukisu|ksu|noksu)" >&2
     exit 1
     ;;
 esac
@@ -358,6 +374,10 @@ for k in "$PAYLOAD"/*.ko "$TPMODS"/*.ko; do
   esac
 done
 
+if [ "${SKIP_TAPAS_PACKAGE:-0}" = 1 ]; then
+  echo "=== Phase 6 skipped (SKIP_TAPAS_PACKAGE=1) ==="
+  exit 0
+fi
 echo "=== Phase 6: Stage 1 + Stage 2 + AnyKernel3 Packaging ($VAR_LABEL / $LTO_SUFFIX) ==="
 STAGE1_TAR="$WS_ROOT/stage1_modules.tar.gz"
 VDLKM_IMG="$WS_ROOT/vdlkm_tapas.img"
