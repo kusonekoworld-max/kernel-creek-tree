@@ -94,7 +94,11 @@ display/khaje-sde.dts
 bt/khaje-bt.dts
 camera/sapphire-camera-sensor.dts
 audio/sapphire-audio-overlay.dts
-display/sapphire-sde-display-overlay.dts"
+display/sapphire-sde-display-overlay.dts
+qcom/creek-sm6225-overlay.dts
+camera/creek-camera-sensor-idp-nopmi.dts
+display/creek-sde-display-idp-nopmi-overlay.dts
+audio/creek-audio-overlay.dts"
 for s in $SOURCES; do compile "$s"; done
 if [ -d "$TOP/reference" ]; then
 	for s in "$TOP"/reference/*.dts "$TOP"/reference/parts/*.dts; do
@@ -153,6 +157,14 @@ for b in sapphire sapphiren; do
 	"$FDTOVERLAYMERGE" -i "$O/qcom/$b-overlay.dtbo" -o "$M/$b.dtbo" \
 		$SAPPHIRE_TECHPACKS >/dev/null 2>&1
 done
+
+# creek / creek_global (Redmi 15 4G / POCO M7): kernel board overlay + creek camera, audio,
+# display(+touch) techpacks. Board-id 0x20022, msm-id 518/586, pmic-id 0x2d (same as stock).
+CREEK_TECHPACKS="$O/camera/creek-camera-sensor-idp-nopmi.dtbo \
+ $O/audio/creek-audio-overlay.dtbo $O/display/creek-sde-display-idp-nopmi-overlay.dtbo"
+# shellcheck disable=SC2086
+"$FDTOVERLAYMERGE" -i "$O/qcom/creek-sm6225-overlay.dtbo" -o "$M/creek.dtbo" \
+	$CREEK_TECHPACKS >/dev/null 2>&1
 
 # ------------------------------------------------------------------ images
 # Entry order/composition of the stock images: reference/ENTRIES
