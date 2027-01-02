@@ -15,3 +15,15 @@ kernel_platform/.wrap_bin/
 *.mod.c
 *.symvers
 .tmp_*
+kernel_platform/out-sapphire/
+.*.d
+.*.o.cmd
+*.o.d
+*.o.cmd
+*.d
+*.ko.d
+*.tmp
+kernel_platform/logs/
+kernel_platform/.wrap_bin/
+devicetree/.dt-include/
+devicetree/out/
